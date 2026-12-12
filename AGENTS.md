@@ -62,7 +62,11 @@ For every entry in `## PENDING` and in `## RESOLVED` that is not marked
 4. **Branch** from the up-to-date `main`:
    `git switch main && git pull && git switch -c bugfix/N-<slug>`
    One branch = one bug. Never mix bugs.
-5. **Create `bug_<slug>/`** with `REPORT.md` and `HOWTO.md` (templates below).
+5. **Create `bug_<slug>/`** with `REPORT.md` and `HOWTO.md` (templates below),
+   then **immediately add the folder to the remote repo**: commit the
+   `bug_<slug>/` folder — including the `.c` test file, `REPORT.md` and
+   `HOWTO.md` — and push it to the remote, so the bug folder is tracked
+   from the very start of the work (not only once the fix is ready).
 6. **Reproduce** the bug first and record how in `HOWTO.md`.
 7. **Fix** in `src/` with minimal changes. Add/adjust tests.
 8. **Verify** with `<test command>` and the steps in `HOWTO.md`; record results in `REPORT.md`.
