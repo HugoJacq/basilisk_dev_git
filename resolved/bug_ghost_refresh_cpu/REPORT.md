@@ -1,5 +1,5 @@
 # Report: ghost_refresh_cpu (issue #1)
-**Status:** fixed – awaiting approval
+**Status:** resolved
 **Last updated:** 2026-12-12
 ## Root cause
 On non-tree backends (CPU `-grid=multigrid`, GPU) the periodic ghost cells
