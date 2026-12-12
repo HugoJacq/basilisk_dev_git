@@ -1,5 +1,11 @@
 # DESIGN.md — Basilisk layered solver (`$BASILISK/layered`)
 
+> **Before compiling any code, load the dev environment:**
+> `source ~/.bas_dev_git`
+> This is mandatory: agents must never work on the non-dev_git environment.
+> If `qcc` still resolves to `/home/jacqhugo/basilisk/src/qcc` after sourcing,
+> **stop** — do not compile.
+
 Design/workflow document for the vertically-Lagrangian multilayer solver
 living in `src/layered`.
 It is meant to be sufficient for a fresh agent to understand the specificities
