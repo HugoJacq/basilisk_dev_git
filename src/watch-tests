@@ -1,0 +1,49 @@
+#!/bin/bash
+
+function progress()
+{
+    echo `find . -name pass | wc -l` passed
+    for f in $(find . -name tspid\.*tst); do
+        if test -f "$f"; then
+	    id=$(head -n1 $f)
+	    SANDBOX=$(tail -n1 $f)
+	    status=$(ssh -o 'ControlPath ~/.ssh/controlmasters/%r@%h:%p' -o 'ControlMaster auto' -o 'ControlPersist 1m' \
+		         $SANDBOX "test -f /tmp/$id/progress && ( sed 's/\\r/\\n/g' /tmp/$id/progress | tail -n 1 ) || echo waiting")
+	    echo -e ${f%%tspid\.*tst}" $SANDBOX " $status
+	    if [ "$1" = "sync" ] && [ "$status" != "waiting" ]; then
+	        rsync -arzq --inplace --exclude=$id* --exclude=dump $SANDBOX:/tmp/$id/ ${f%%tspid\.*tst}
+	    fi
+        fi
+    done | column -t > /tmp/watch-tests
+    echo
+    echo `grep -v waiting /tmp/watch-tests | wc -l` running
+    grep -v waiting /tmp/watch-tests | sort -nr -k3,4
+    echo
+    echo `grep waiting /tmp/watch-tests | wc -l` waiting
+    echo
+    echo `find . -name fail | wc -l` failed
+    find . -name fail
+}
+
+sync=nosync
+POSITIONAL_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    -s|--sync)
+      sync="sync"
+      shift # past argument
+      ;;
+    -*|--*)
+      echo "Unknown option $1"
+      exit 1
+      ;;
+    *)
+      POSITIONAL_ARGS+=("$1") # save positional arg
+      shift # past argument
+      ;;
+  esac
+done
+set -- "${POSITIONAL_ARGS[@]}" # restore positional parameters
+
+export -f progress
+watch -n 10 -x bash -c "progress $sync"
