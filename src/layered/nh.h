@@ -176,7 +176,7 @@ static void relax_nh (scalar * phil, scalar * rhsl, int lev, void * data)
   face vector alpha = *((vector *)data);
   
 #if GAUSS_SEIDEL || _GPU
-  for (int parity = 0; parity < 2; parity++)
+  for (int parity = 0; parity < 2; parity++) {
     foreach_level_or_leaf (lev)
       if (level == 0 || ((point.i + parity) % 2) != (point.j % 2))
 #else
@@ -223,6 +223,16 @@ static void relax_nh (scalar * phil, scalar * rhsl, int lev, void * data)
     }
     eta[] = n/d;
   }
+#if GAUSS_SEIDEL || _GPU
+  /* On backends where periodic ghost cells are separate memory
+     (multigrid, GPU), the ghost values must be refreshed between the
+     two red-black colour passes: otherwise the second pass reads
+     values from before the first pass across the periodic seam, which
+     breaks translational invariance. The tree backend is immune since
+     its periodic ghost cells are memory-mapped. */
+  boundary_level (phil, lev);
+  }
+#endif
 }
 
 /**

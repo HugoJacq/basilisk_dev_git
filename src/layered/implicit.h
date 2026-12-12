@@ -83,8 +83,8 @@ static void relax_hydro (scalar * ql, scalar * rhsl, int lev, void * data)
 {
   scalar eta = ql[0], rhs_eta = rhsl[0];
   face vector alpha = *((vector *)data);
-#if _GPU // Gauss-Seidel relaxation
-  for (int parity = 0; parity < 2; parity++)
+#if GAUSS_SEIDEL || _GPU // Gauss-Seidel relaxation
+  for (int parity = 0; parity < 2; parity++) {
     foreach_level_or_leaf (lev)
       if (level == 0 || ((point.i + parity) % 2) != (point.j % 2))
 #else
@@ -101,6 +101,12 @@ static void relax_hydro (scalar * ql, scalar * rhsl, int lev, void * data)
     }
     eta[] = d ? n/d : 0;
   }
+#if GAUSS_SEIDEL || _GPU
+  /* Refresh ghosts between the two red-black colour passes
+     (see relax_nh in nh.h). */
+  boundary_level (ql, lev);
+  }
+#endif
 }
 
 trace

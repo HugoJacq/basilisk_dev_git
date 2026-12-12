@@ -27,15 +27,22 @@ translation-invariant on a periodic cycle).
   mechanism (ghost aliasing check + red-black Poisson sweeps with and
   without inter-pass refresh) on both CPU backends.
 ## Verification results
-Human tested the patch and confirmed it works as intended.
-- CPU `-grid=multigrid`, `breaking.c` (Stokes wave, exact u.y = 0),
-  `-DGAUSS_SEIDEL=1` + patch: max|u.y| drops from ~1.9×10⁻⁴ to **~10⁻¹⁰**
-  (round-off).
-- CPU tree with `-DGAUSS_SEIDEL=1`: ~10⁻¹⁰ before and after (no regression;
-  memory-mapped ghosts make the refresh a no-op).
+Human tested the patch and confirmed it works as intended. Re-verified
+2026-12-12 on branch `bugfix/1-ghost_refresh_cpu` (patch applied to
+`src/layered/{nh.h,implicit.h}`), test = sandbox `bug_BC_periodic/breaking.c`
+(10 steps, N=16, nl=8) with a max|u.y| probe:
+- CPU `-grid=multigrid`, `-DGAUSS_SEIDEL=1`, **unpatched**: max|u.y| up to
+  1.3×10⁻⁴ (bug present).
+- CPU `-grid=multigrid`, `-DGAUSS_SEIDEL=1`, **patched**: max|u.y| ≤ 1.4×10⁻¹⁰
+  at every step (round-off) — **bug fixed**.
+- CPU tree (quadtree), `-DGAUSS_SEIDEL=1`, patched: max|u.y| ≤ 1.4×10⁻¹⁰ —
+  no regression.
 - Demo test: `bgr_tree` → max difference after 3 iterations = 0 (shared
   memory, refresh is a no-op); `bgr_mg` → max difference ≈ 0.041 (stale
   ghosts corrupt the unrefreshed copy) — demonstrates the mechanism.
+Note: the `qcc` in PATH is compiled against `/home/jacqhugo/basilisk/src`
+(BASILISK macro is hardcoded at build time, src/Makefile:35), so the patched
+headers were shadowed next to the test file (quoted-include precedence).
 ## Open questions / next steps
 - GPU is **not** fixed by this patch: host-side `boundary_level()` writes
   host mirrors only and never reaches GPU ghost buffers. Tracked in
