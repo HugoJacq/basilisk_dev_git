@@ -1,692 +1,712 @@
 /**
-# The vertically-staggered non-hydrostatic solver
+# Staggered non-hydrostatic extension
 
-See section 3.6.1 of [Popinet (2019)](/Bibliography#popinet2019). Note
-that this uses the vertical momentum *qz* rather than vertical
-velocity *w* and will not be compatible with [hydro.h](). */
+This adds the non-hydrostatic terms of the [vertically-Lagrangian
+multilayer solver for free-surface flows](hydro.h) described in
+[Popinet, 2020](/Bibliography#popinet2020). The corresponding system
+of equations is
+$$
+\begin{aligned}
+  \partial_t h_k + \mathbf{{\nabla}} \cdot \left( h \mathbf{u} \right)_k & =
+  0,\\
+  \partial_t \left( h \mathbf{u} \right)_k + \mathbf{{\nabla}} \cdot \left(
+  h \mathbf{u}  \mathbf{u} \right)_k & = - gh_k  \mathbf{{\nabla}} (\eta)
+  {\color{blue} - \mathbf{{\nabla}} (h \phi)_k + \left[ \phi
+      \mathbf{{\nabla}} z \right]_k},\\
+  {\color{blue} \partial_t (hw)_k + \mathbf{{\nabla}} \cdot
+  \left( hw \mathbf{u} \right)_k} & {\color{blue} = - [\phi]_k,}\\
+  {\color{blue} \mathbf{{\nabla}} \cdot \left( h \mathbf{u} \right)_k +
+  \left[ w - \mathbf{u} \cdot \mathbf{{\nabla}} z \right]_k} &
+  {\color{blue} = 0}.
+\end{aligned}
+$$
+
+## Staggered fields
+
+The vertical velocity $w_l$ is stored at the center of layer $l$.
+The pressure $\phi_l$ is stored at its lower interface. Thus
+$\phi_{l+1}$ is the pressure at the upper interface of the same
+layer, and the atmospheric condition at the free surface is imposed by
+the convention
+$$
+\phi_{nl} = 0.
+$$
+
+The vertical pressure acceleration and its dual centered difference are
+$$
+(G_v\phi)_l = \frac{\phi_{l+1}-\phi_l}{h_l},
+\qquad
+(D_v G_v\phi)_l = (G_v\phi)_l - (G_v\phi)_{l-1},
+$$
+with $(G_v\phi)_{-1}=0$. After the pressure solve, the vertical
+velocity is corrected over the full timestep according to
+$$
+w_l^{n+1} = w_l^\star - \Delta t\,(G_v\phi)_l.
+$$
+
+## Mid-step continuity
+
+Let $\theta=\theta_H$, and let stars denote the predictor values
+before the non-hydrostatic pressure correction. On each vertical face,
+define
+$$
+q_{\phi,l} = -pg_l,
+\qquad
+q_{\eta,l} = hf_l\,a_{baro}(\eta),
+$$
+where $pg_l$ is the pressure acceleration returned by `hpg`.
+The midpoint velocities and fluxes have the pressure responses
+$$
+\begin{aligned}
+w^{n+\theta} &= w^\star - \theta\Delta t\,G_v\phi,\\
+Q^{n+\theta} &= Q^\star - \theta\Delta t\,q_\phi
+                    + \theta^2\Delta t\,q_\eta .
+\end{aligned}
+$$
+The last term contains $\theta^2$ because `implicit.h` stores the
+$\theta$-weighted end-of-step flux in `hu`.
+
+The discrete incompressibility condition is imposed at
+$n+\theta$:
+$$
+D_v w^{n+\theta} + D_h Q^{n+\theta} = 0.
+$$
+Here
+$$
+(D_v w)_l = w_l - w_{l-1}, \qquad w_{-1}=0,
+$$
+and $D_h$ is the dual horizontal divergence documented below.
+Substitution of the pressure responses gives
+$$
+S - \theta\Delta t\,D_vG_v\phi
+  - \theta\Delta t\,D_hq_\phi
+  + \theta^2\Delta t\,D_hq_\eta = 0,
+\qquad
+S = D_vw^\star + D_hQ^\star .
+$$
+After division by $\theta\Delta t$, the pressure right-hand side
+and local operator are therefore
+$$
+rhs_\phi = -\frac{S}{\theta\Delta t},
+\qquad
+L_\phi = -D_vG_v\phi - D_hq_\phi + \theta D_hq_\eta .
+$$
+The full-step correction is still applied to `w`, while the horizontal
+flux correction is $\theta\Delta t\,pg$. For
+$\theta=1/2$, the linear constant-coefficient time integration
+is centered; $\theta=1$ gives the first-order backward-Euler
+form.
+*/
 
 #define NH 1
+#include "layered/implicit.h"
 
-#include "poisson.h"
-
-scalar * qzl = NULL, * phil = NULL;
-
+scalar w, phi;
 mgstats mgp;
-double * alpha = NULL, * gammap = NULL;
+double breaking = HUGE;
+
+/**
+## Setup
+*/
 
 event defaults (i = 0)
 {
-  non_hydro = true;
-  
-  assert (qzl == NULL && phil == NULL &&
-	  alpha == NULL && beta == NULL && gammap == NULL);
+  hydrostatic = false;
   assert (nl > 0);
-  alpha = malloc (nl*sizeof(double));
-  gammap = malloc (nl*sizeof(double));
-  beta = malloc (nl*sizeof(double));  
-  for (int l = 0; l < nl; l++) {
-    scalar qz = new scalar;
-    scalar phi = new scalar;
-    qzl = list_append (qzl, qz);
-    phil = list_append (phil, phi);
-    beta[l] = 1./nl;
-  }
-  reset (qzl, 0.);
-  reset (phil, 0.);
+  w = new scalar[nl];
+  phi = new scalar[nl];
 
-  if (!tracers)
-    tracers = calloc (nl, sizeof(scalar *));
-
-  int l = 0;
-  for (scalar qz in qzl) {
-    tracers[l] = list_append (tracers[l], qz);
-    l++;
-  }
-
-  for (int l = 0; l < nl; l++)
-    alpha[l] = gammap[l] = 1.;
-
-#if 1
-#if 0
-  if (nl == 1) {
-    alpha[0] = 3.;
-    beta[0] = 1.;
-  }
-  else if (nl == 2) {
-    // see section \pade2 of ale2.tm
-    alpha[0] = 200./69., alpha[1] = 168070./109503.;
-    beta[0] = 20./69., beta[1] = 49./69.;
-  }
-#if 0
-  else if (nl == 3) {
-    // Padé approximant: see dispersion3.tm
-    alpha[0] = 147./50.;
-    alpha[1] = 21884919./16356250.;
-    alpha[2] = 2624395780083./1792301911300.;
-    beta[0] = 7./50.;
-    beta[1] = 19663./65425.;
-    beta[2] = 14641./26170.;
-  }
-#else
-  else if (nl == 3) {
-    // Gnuplot fit: see dispersion3.tm
-    alpha[0] = 3.483931265467430;
-    alpha[1] = 1.916127288169944;
-    alpha[2] = 1.710830494276016;
-    beta[0] = 0.0569717048168878;
-    beta[1] = 0.2367448039534642;
-    beta[2] = 0.7062834912296478;
-  }
-#endif
-  else if (nl == 4) {
-    alpha[0] = 2.962285714285714;
-    alpha[1] = 1.350414737345379;
-    alpha[2] = 1.185189693944078;
-    alpha[3] = 1.472922288188395;
-    beta[0] = 0.0822857142857143;
-    beta[1] = 0.1806217280518879;
-    beta[2] = 0.2639407055948642;
-    beta[3] = 0.4731518520675335;
-  }
-  else if (nl == 5) {
-    alpha[0] = 2.974434611602751;
-    alpha[1] = 1.364709853835999;
-    alpha[2] = 1.176733678121684;
-    alpha[3] = 1.143228438965934;
-    alpha[4] = 1.490559988000380;
-    beta[0] = 0.0540806293018682;
-    beta[1] = 0.1209195157421197;
-    beta[2] = 0.1769793771848123;
-    beta[3] = 0.2310497798249295;
-    beta[4] = 0.4169706979462702;
-  }
-  else {
-    for (int l = 0; l < nl; l++)
-      alpha[l] = 1., beta[l] = 1./nl;
-    alpha[0] = 3.;
-  }
-#else
-  if (nl == 1) {
-    beta[0] = 1.;
-    alpha[0] = 1.4;
-  }
-  else if (nl == 2) {
-    // Gnuplot fit: see dispersion4.tm
-#if 1
-    beta[0] = 0.20052;
-    alpha[0] = 1.57293;
-    alpha[1] = 2.13295;
-#else
-    beta[0] = beta[1] = 0.5;
-#if 0 // Keller matching
-    alpha[0] = 3.569011576135351, alpha[1] = 17.93213572854291;
-    gammap[0] = 1.314297124600639, gammap[1] = 8.11587147030185;
-#else
-    alpha[0] = 2.74711, alpha[1] = 12.6356;
-    gammap[0] = 1., gammap[1] = 6.49546;
-#endif
-#endif
-  }
-  else if (nl == 3) {
-#if 1 
-    // Gnuplot fit: see dispersion4.tm
-    beta[0] = 0.0640959;
-    beta[1] = 0.231816;
-    alpha[0] = 1.46978;
-    alpha[1] = 2.04778;
-    alpha[2] = 1.71597;
-#else
-    beta[0] = beta[1] = beta[2] = 1./3.;
-#if 0 // Keller matching   
-    alpha[0] = 618.4548736462094;
-    alpha[1] = 4.337984496124031;
-    alpha[2] = 9.782144219763449;
-    gammap[0] = 33.44576523031203;
-    gammap[1] = 4.741971207087486;
-    gammap[2] = 6.894753476611884;
-#else
-    alpha[0] = 0.222769;
-    alpha[1] = 3.27677;
-    alpha[2] = 1.;
-    gammap[0] = 0.0351922;
-    gammap[1] = 0.355296;
-    gammap[2] = 1.;
-#endif
-#endif
-  }
-  else if (nl == 4) {
-    // Gnuplot fit: see dispersion4.tm
-    beta[0]           = 0.0230779;
-    beta[1]           = 0.0813287;
-    beta[2]           = 0.252027;
-    alpha[0]          = 1.4426;
-    alpha[1]          = 2.03836;
-    alpha[2]          = 1.69601;
-    alpha[3]          = 1.6165;
-  }
-  else if (nl == 5) {
-    // Gnuplot fit: see dispersion4.tm
-    beta[0]           = 0.0170975;
-    beta[1]           = 0.0468568;
-    beta[2]           = 0.119315;
-    beta[3]           = 0.260945;
-    alpha[0]          = 1.34777;
-    alpha[1]          = 1.76632;
-    alpha[2]          = 1.56509;
-    alpha[3]          = 1.4479;
-    alpha[4]          = 1.52395;  
-  }
-#endif
-  beta[nl-1] = 1.;
-  for (int l = 0; l < nl - 1; l++)
-    beta[nl-1] -= beta[l];
-#endif
+  reset ({w, phi}, 0.);
+  if (!linearised)
+    tracers = list_append (tracers, w);
 }
 
-#define PHIT 6.
+/**
+## Viscous term
 
-void correct_qz (double dt, (const) scalar phis)
-{
-  foreach() {
-    scalar phi, qz, h;
-    int l = 0;
-    for (phi,qz,h in phil,qzl,hl) {
-      double phit;
-      if (l == nl - 1) {
-	double phib, hb;
-	if (l == 0) {
-	  scalar s = hl[0];
-	  phib = phi[], hb = s[];
-	}
-	else {
-	  scalar s = phil[l-1];
-	  phib = s[];
-	  s = hl[l-1];
-	  hb = s[];
-	}
-#if 0
-	phit = ((2.*sq(h[])*phib - phi[]*sq(hb)
-		 - 5.*h[]*phi[]*hb - 6.*sq(h[])*phi[])/
-		(sq(hb) + 3.*h[]*hb + 2.*sq(h[])));
-#else
-	phit = (8.*phis[] + phib - PHIT*phi[])/3.; // top BC (Dirichlet)
-#endif
-      }
-      else {
-	scalar s = phil[l+1];
-	phit = s[];
-      }
-      qz[] -= dt*alpha[l]*(phit - phi[]);
-      l++;
-    }
-  }
-}
+Vertical diffusion is added to the vertical component of velocity. The
+free-surface condition is $\partial_z w=0$ by default.
+*/
 
-#if 1
+(const) scalar dwt[] = 0.;
+
 event viscous_term (i++)
 {
-  if (nu > 0.) {
-#if 0
-    correct_qz (dt);
-#endif
-    // fixme: ugly hack
-    scalar lb = lambda_b, d = dut, u = u_b;
-    lambda_b = dut = u_b = zeroc;
+  if (nu > 0.)
     foreach()
-      // fixme: BCs should be different from those of horizontal velocity
-      vertical_viscosity (point, hl, (scalar *) qzl, dt);
-    lambda_b = lb; dut = d; u_b = u;
-#if 0
-    correct_qz (- dt);
-#endif
-  }
-}
-#endif
-
-static void coeffs1 (Point point, scalar * hl,
-		     double * a, double (* b)[2], double * c)
-{
-  int l = 0;
-  double zr = zb[], zl = zb[-1];
-  for (scalar h in hl) {
-    b[l][0] = - (zr - zl - 2.*h[-1])/(2.*Delta);
-    b[l][1] = - (zr - zl + 2.*h[])/(2.*Delta);
-    if (l == nl - 1) {
-      a[l] = (zr + h[] - zl - h[-1])/3./(2.*Delta);
-      b[l][0] -= PHIT*a[l];
-      b[l][1] -= PHIT*a[l];
-      c[l] = 0.;
-    }
-    else {
-      a[l] = 0.;
-      c[l] = (zr + h[] - zl - h[-1])/(2.*Delta);
-    }
-    l++, zr += h[], zl += h[-1];
-  }
+      vertical_diffusion (point, h, w, dt, nu, dwt[], 0., 0.);
 }
 
-// same as coeffs1 but without the [\phi\partial_x z] term
-// (in blue in control.tm)
-static void coeffs2 (Point point, scalar * hl,
-		     double * a, double (* b)[2], double * c)
+/**
+## Geometric coefficients
+
+For face offset `i = 0`, the face lies between cells `-1` and `0`;
+for `i = 1`, it lies between cells `0` and `1`. Denote the two cells
+by $L$ and $R$, and the lower and upper interface elevations
+of layer $l$ by $z_b$ and $z_t$. Define
+$$
+s_b = z_{b,R}-z_{b,L}, \qquad s_t = z_{t,R}-z_{t,L}.
+$$
+In the formulas below, these differences are limited as in
+`hpg`: each $s$ is replaced by $\Delta x\,slope\_limited(s/\Delta x)$.
+
+With $\bar h=(h_L+h_R)/2$, the geometric coefficients are
+$$
+\begin{aligned}
+C_b &= \frac{-h_L+s_b}{2\bar h\,\Delta x}, &
+C_t &= \frac{-h_L-s_t}{2\bar h\,\Delta x},\\
+D_b &= \frac{ h_R+s_b}{2\bar h\,\Delta x}, &
+D_t &= \frac{ h_R-s_t}{2\bar h\,\Delta x}.
+\end{aligned}
+$$
+These coefficients contain only interface geometry and use the
+arithmetic normalization of `hpg`. The face thickness `hf` is applied
+separately when forming a flux.
+*/
+
+
+/*
+macro to work within a foreach_dimension().
+*/
+
+#define nh_face_coefficients(point, i, Cb, Ct, Db, Dt) do {           \
+  double _nh_zL = zb[i-1];                                             \
+  double _nh_zR = zb[i];                                               \
+  foreach_layer() {                                                    \
+    if (h[i-1] + h[i] > dry) {                                        \
+      double _nh_sb =                                                 \
+        Delta*slope_limited ((_nh_zR - _nh_zL)/Delta);                \
+      double _nh_st =                                                 \
+        Delta*slope_limited (((_nh_zR + h[i]) -                       \
+                              (_nh_zL + h[i-1]))/Delta);              \
+      double _nh_scale = 1./((h[i-1] + h[i])*Delta);                  \
+                                                                      \
+      Cb[point.l] = (- h[i-1] + _nh_sb)*_nh_scale;                    \
+      Ct[point.l] = (- h[i-1] - _nh_st)*_nh_scale;                    \
+      Db[point.l] = (  h[i]   + _nh_sb)*_nh_scale;                    \
+      Dt[point.l] = (  h[i]   - _nh_st)*_nh_scale;                    \
+      _nh_zL += h[i-1];                                               \
+      _nh_zR += h[i];                                                 \
+    }                                                                 \
+    else {                                                            \
+      /* The face is absent from the operator. */                \
+      Cb[point.l] = 0.;                                               \
+      Ct[point.l] = 0.;                                               \
+      Db[point.l] = 0.;                                               \
+      Dt[point.l] = 0.;                                               \
+    }                                                                 \
+  }                                                                   \
+} while (0)
+
+
+/**
+On a one-dimensional Cartesian mesh, the face flux associated with the
+pressure acceleration returned by `hpg` can be written
+$$
+q_{\phi,l} = hf_l\left(
+ C_{b,l}\phi_{L,l} + D_{b,l}\phi_{R,l}
++C_{t,l}\phi_{L,l+1} + D_{t,l}\phi_{R,l+1}\right),
+$$
+with $\phi_{nl}=0$. The residual obtains the pressure flux by calling
+`hpg`, so that its metric and wet-face treatment are identical to the
+pressure correction. The relaxation uses this coefficient form to
+assemble the current-column response without reevaluating `hpg`.
+
+
+For left and right face flux arrays $q_L$ and $q_R$, the
+horizontal contribution to layer-integrated incompressibility is
+$$
+\begin{aligned}
+(D_hq)_l ={}& -C^R_{b,l}q_{R,l}-D^L_{b,l}q_{L,l}\\
+&-C^R_{t,l-1}q_{R,l-1}-D^L_{t,l-1}q_{L,l-1},
+\end{aligned}
+$$
+where the last two terms are omitted for $l=0$. The superscripts
+indicate the face at which the coefficients are evaluated. This is the
+dual of the horizontal pressure-gradient stencil: the same coefficients
+are used in `hpg`, in this divergence and in the relaxation matrix.
+*/
+
+
+/**
+## Residual
+
+The combined horizontal flux is
+$$
+q = -q_\phi + \theta q_\eta ,
+$$
+so that the layer operator evaluated below is
+$$
+L_\phi = -D_vG_v\phi + D_hq,
+\qquad res_\phi = rhs_\phi-L_\phi .
+$$
+With $g=\alpha_{eta}a_{baro}(\eta)$ and $\beta=1$ for a free
+surface and $\beta=0$ for a rigid lid, the surface residual uses
+$$
+L_\eta = \beta\eta
+ - \frac{g_R-g_L}{\Delta x\,cm}
+ - \theta\Delta t^2\frac{\sum_l(q_{\phi,R,l}-q_{\phi,L,l})}
+                         {\Delta x\,cm},
+\qquad res_\eta = rhs_\eta-L_\eta .
+$$
+*/
+
+static double residual_nh (scalar * pl, scalar * rhsl,
+                    scalar * resl, void * data)
 {
-  int l = 0;
-  for (scalar h in hl) {
-    b[l][0] = h[-1]/Delta;
-    b[l][1] = - h[]/Delta;
-    if (l == nl - 1) {
-      a[l] = 0.;
-      b[l][0] -= PHIT*a[l];
-      b[l][1] -= PHIT*a[l];
-      c[l] = 0.;
-    }
-    else {
-      a[l] = 0.;
-      c[l] = 0.;
-    }
-    l++;
-  }
-}
+  scalar p = pl[0], eta = pl[1];
+  scalar rhs = rhsl[0], surface_rhs = rhsl[1];
+  scalar res = resl[0], surface_res = resl[1];
 
-static void matrix (Point point, scalar * phil, scalar * rhsl,
-		    double * a, double * b, double * c, double * d)
-{
-  double al[nl], bl[nl][2], cl[nl];
-  double ar[nl], br[nl][2], cr[nl];
-#if 1
-  coeffs1 (point, hl, al, bl, cl);
-  coeffs1 (neighborp(1), hl, ar, br, cr);
-#else
-  coeffs2 (point, hl, al, bl, cl);
-  coeffs2 (neighborp(1), hl, ar, br, cr);
-#endif
-  
-  int l = 0;
-  scalar phi, rhs, h;
-  double zr = zb[1], zl = zb[-1];
-  for (phi,rhs,h in phil,rhsl,hl) {
-    d[l] = rhs[];
-    
-    c[l] = alpha[l];
-    if (l == 0)
-      a[l] = 0.; // bottom BC (Neumann)
-    else {
-      scalar hm = hl[l-1];
-      a[l] = alpha[l-1]*h[]/hm[];
-    }
-    b[l] = - a[l] - c[l];
-    if (l == nl - 1) {
-      // top BC (Dirichlet)
-      if (l == 0)
-	b[l] -= (PHIT - 1.)*c[l]/3.;
-      else {
-	b[l] -= PHIT*c[l]/3.;
-	a[l] += c[l]/3.;
-      }
+  face vector alpha = *((vector *)data);
+
+  double maxres = 0.;
+
+  foreach (reduction(max:maxres))  {
+
+    foreach_layer() {
+      double above = point.l < nl - 1 ? p[0,0,1] : 0.;
+      double dv = (above - p[])/h[];
+
+      if (point.l > 0)
+        dv -= (p[] - p[0,0,-1])/h[0,0,-1];
+
+      res[] = rhs[] + dv;
     }
 
-#if 0 // no effect
-    d[l] += 
-      h[]*(h[-1]*phi[-1] - h[1]*phi[1])*(zr + h[1] - zl - h[-1])/(4.*sq(Delta));
-    if (l > 0) {
-      scalar hb = hl[l-1], phib = phil[l-1];
-      d[l] -= h[]*(hb[-1]*phib[-1] - hb[1]*phib[1])*(zr - zl)/(4.*sq(Delta));
-    }
-#endif
+    surface_res[] = surface_rhs[] - (rigid ? 0. : eta[]);
 
-    
-    a[l] -= gammap[l]*h[]*(ar[l] - al[l])/Delta;
-    b[l] -= gammap[l]*h[]*(br[l][0] - bl[l][1])/Delta;
-    c[l] -= gammap[l]*h[]*(cr[l] - cl[l])/Delta;
-    scalar phib = l > 0 ? phil[l-1] : phi;
-    scalar phit = l < nl - 1 ? phil[l+1] : phi;
-    d[l] += gammap[l]*h[]*
-      ((ar[l]*phib[1] + br[l][1]*phi[1] + cr[l]*phit[1]) -
-       (al[l]*phib[-1] + bl[l][0]*phi[-1] + cl[l]*phit[-1]))/Delta;
-    l++, zr += h[1], zl += h[-1];
-  }
-}
+    foreach_dimension() {
+      double CbL[nl], CtL[nl], DbL[nl], DtL[nl];
+      double CbR[nl], CtR[nl], DbR[nl], DtR[nl];
+      NOT_UNUSED(CbL); NOT_UNUSED(CtL); NOT_UNUSED(DbL); NOT_UNUSED(DtL);
+      NOT_UNUSED(CbR); NOT_UNUSED(CtR); NOT_UNUSED(DbR); NOT_UNUSED(DtR);
 
-static void matrix1 (Point point, scalar * phil, scalar * rhsl,
-		     double * a, double * b, double * c, double * d)
-{
-  int l = 0;
-  scalar phi, rhs, h;
-  double zl = zb[-1], zc = zb[], zr = zb[1];
-  for (phi,rhs,h in phil,rhsl,hl) {
-    d[l] = rhs[];
-#if 0 // h\partial_x(h\partial_x\phi), case (bbb)
-    foreach_dimension()
-      d[l] -= gammap[l]*h[]*((h[] + h[-1])*phi[-1] +
-			     (h[] + h[1])*phi[1])/(2.*sq(Delta));
-#else // h\partial_x\partial_x(h\phi), case (aaa)
-    foreach_dimension()
-      d[l] -= gammap[l]*h[]*(h[-1]*phi[-1] + h[1]*phi[1])/sq(Delta);
-#endif
-    
-    c[l] = alpha[l];
-    if (l == 0)
-      a[l] = 0.; // bottom BC (Neumann)
-    else
-      a[l] = alpha[l-1];
-#if 0 // \partial_x(h\partial_x\phi), case (bbb)
-    // fixme: 1D only
-    b[l] = - a[l] - c[l] - gammap[l]*h[]*(h[-1] + 2.*h[] + h[1])/(2.*sq(Delta));
-#else // h\partial_x\partial_x(h\phi), case (aaa)
-    b[l] = - a[l] - c[l] - gammap[l]*2.*dimension*sq(h[]/Delta);
-#endif
-    if (l == nl - 1) {
-      // top BC (Dirichlet)
-      if (l == 0)
-	b[l] -= (PHIT - 1.)*c[l]/3.;
-      else {
-	b[l] -= PHIT*c[l]/3.;
-	a[l] += c[l]/3.;
-      }
-    }
-#if 0
-    else {      
-      /**
-      gammap[l]*h[]*(((h[] + h[1])*(phi[1] - phi[]) -
-		      (h[] + h[-1])*(phi[] - phi[-1]))/(2.*sq(Delta))
-		     - ((zr + h[1] - zc - h[])*(s[1] + s[]) - 
-                        (zr - zc)*(phi[] + phi[-1])
-			-
-			(zr + h[1] - zc - h[])*(s[1] + s[]) +
-                        (zr - zc)*(phi[] + phi[-1]))/(2.*Delta));
+      nh_face_coefficients (point, 0, CbL, CtL, DbL, DtL);
+      nh_face_coefficients (point, 1, CbR, CtR, DbR, DtR);
+
+      double axL = a_baro (eta, 0);
+      double axR = a_baro (eta, 1);
+      double divq = 0.;
+
+      /*
+      A face flux in layer l contributes to residual rows l and l + 1.
+      Since res = rhs + dv - dh, these contributions have positive signs.
       */
-      b[l] += gammap[l]*h[]*(zr + h[1]/2. - 2.*(zc + h[]/2.) + zl + h[-1]/2.)/
-	Delta;
-      c[l] -= gammap[l]*h[]*(zr + h[1]/2. - 2.*(zc + h[]/2.) + zl + h[-1]/2.)/
-	Delta;
-      scalar s = phil[l+1];
-      d[l] += gammap[l]*h[]*((zr + h[1]/2. - zc - h[]/2.)*(s[1] - phi[1]) -
-			     (zc + h[]/2. - zl - h[-1]/2.)*(s[-1] - phi[-1]))/
-	Delta;
-    }
-#else
-#endif
-    l++, zl += h[-1], zc += h[], zr += h[1];
-  }
-}
 
-trace
-static void relax_nh (scalar * phil, scalar * rhsl, int lev, void * data)
-{
-  foreach_level_or_leaf (lev) {
-    double a[nl], b[nl], c[nl], d[nl]; // the tridiagonal system
-    matrix (point, phil, rhsl, a, b, c, d);
-    // Thomas algorithm
-    for (int l = 1; l < nl; l++) {
-      b[l] -= a[l]*c[l-1]/b[l-1];
-      d[l] -= a[l]*d[l-1]/b[l-1];
-    }
-    scalar phi = phil[nl-1];
-    phi[] = a[nl-1] = d[nl-1]/b[nl-1];
-    for (int l = nl - 2; l >= 0; l--) {
-      phi = phil[l];
-      phi[] = a[l] = (d[l] - c[l]*a[l+1])/b[l];
-    }
-  }
-}
+      hpg (pg, p, 0, {
+        double q = pg + theta_H*hf.x[]*axL;
 
-static double residual_nh (scalar * phil, scalar * rhsl,
-			   scalar * resl, void * data)
-{
-  (const) scalar phis = *((scalar *) data);
-  double maxres = 0.;
-  /* "naive" discretisation (only 1st order on trees) */
-  foreach (reduction(max:maxres)) {
-    double a[nl], b[nl], c[nl], d[nl]; // the tridiagonal system
-    matrix (point, phil, rhsl, a, b, c, d);
-    d[nl-1] -= 8.*alpha[nl-1]*phis[]/3.;
-    int l = 0;
-    scalar phi, res;
-    for (phi,res in phil,resl) {
-      res[] = d[l] - b[l]*phi[];
-      if (l > 0) {
-	scalar phim = phil[l-1];
-	res[] -= a[l]*phim[];
-      }
-      if (l < nl - 1) {
-	scalar phip = phil[l+1];
-	res[] -= c[l]*phip[];
-      }
-      if (fabs (res[]) > maxres)
-	maxres = fabs (res[]);
-      l++;
+        divq += pg;
+        if (h[] > dry)
+          res[] += DbL[point.l]*q;
+
+        if (point.l + 1 < nl && h[0,0,1] > dry)
+          (res[0,0,1] += DtL[point.l]*q);
+      });
+
+      hpg (pg, p, 1, {
+        double q = pg + theta_H*hf.x[1]*axR;
+
+        divq -= pg;
+        if (h[] > dry)
+          res[] += CbR[point.l]*q;
+
+        if (point.l + 1 < nl && h[0,0,1] > dry)
+          (res[0,0,1] += CtR[point.l]*q);
+      });
+
+      /*
+      Accumulate the barotropic divergence and the pressure-flux
+      contribution to the free-surface residual for this direction.
+      */
+
+      surface_res[] +=
+        (alpha.x[1]*axR - alpha.x[]*axL)/(Delta*cm[])
+        + theta_H*sq(dt)*divq/(Delta*cm[]);
     }
+
+    for (int l = 0; l < nl; l++)
+      maxres = max (maxres, fabs (res[0,0,l]));
+
+    maxres = max (maxres, fabs (surface_res[]));
   }
+
   return maxres;
 }
 
-trace
-static void relax_nh1 (scalar * phil, scalar * rhsl, int lev, void * data)
+
+/**
+## Tridiagonal coupled column relaxation
+
+With neighboring columns fixed, the local coupled system has the form
+$$
+\begin{aligned}
+b_\phi + Tp + c\eta &= rhs_\phi,\\
+b_\eta + r^Tp + d\eta &= rhs_\eta ,
+\end{aligned}
+$$
+where $T$ is the tridiagonal pressure-pressure matrix. One Thomas
+factorization is used for the two right-hand sides
+$$
+Tp_0 = rhs_\phi-b_\phi, \qquad Tp_c=c.
+$$
+The local coupled solution is then
+$$
+p = p_0-\eta p_c,
+\qquad
+\eta = \frac{rhs_\eta-b_\eta-r^Tp_0}{d-r^Tp_c}.
+$$
+Only the current-column block is assembled in $T$. Contributions
+from neighboring columns are contained in the baseline responses.
+*/
+
+static void nh_thomas_solve (const double * lower,
+                    const double * diagonal,
+                    const double * upper,
+                    double * b, double * c)
 {
-  foreach_level_or_leaf (lev) {
-    double a[nl], b[nl], c[nl], d[nl]; // the tridiagonal system
-    int l = 0;
-    scalar phi, rhs, h;
-    for (phi,rhs,h in phil,rhsl,hl) {
-      d[l] = rhs[];
-      foreach_dimension()
-	d[l] -= gammap[l]*h[]*((h[] + h[-1])*phi[-1] +
-			       (h[] + h[1])*phi[1])/(2.*sq(Delta));
-      c[l] = alpha[l];
-      if (l == 0)
-	a[l] = 0.; // bottom BC (Neumann)
-      else
-	a[l] = alpha[l-1];
-      // fixme: 1D only
-      b[l] = - a[l] - c[l] - gammap[l]*h[]*(h[-1] + 2.*h[] + h[1])/sq(Delta);
-      if (l == nl - 1) {
-	// top BC (Dirichlet)
-	if (l == 0)
-	  b[l] -= (PHIT - 1.)*c[l]/3.;
-	else {
-	  b[l] -= PHIT*c[l]/3.;
-	  a[l] += c[l]/3.;
-	}	  
-      }
-      l++;
-    }
-    // Thomas algorithm
-    for (int l = 1; l < nl; l++) {
-      b[l] -= a[l]*c[l-1]/b[l-1];
-      d[l] -= a[l]*d[l-1]/b[l-1];
-    }
-    phi = phil[nl-1];
-    phi[] = a[nl-1] = d[nl-1]/b[nl-1];
-    for (int l = nl - 2; l >= 0; l--) {
-      phi = phil[l];
-      phi[] = a[l] = (d[l] - c[l]*a[l+1])/b[l];
-    }
+  double d[nl];
+
+  d[0] = diagonal[0];
+  assert (fabs (d[0]) > 0.);
+
+  for (int l = 1; l < nl; l++) {
+    double multiplier = lower[l]/d[l-1];
+
+    d[l] = diagonal[l] - multiplier*upper[l-1];
+    assert (fabs (d[l]) > 0.);
+
+    b[l] -= multiplier*b[l-1];
+    c[l] -= multiplier*c[l-1];
+  }
+
+  b[nl-1] /= d[nl-1];
+  c[nl-1] /= d[nl-1];
+
+  for (int l = nl - 2; l >= 0; l--) {
+    b[l] = (b[l] - upper[l]*b[l+1])/d[l];
+    c[l] = (c[l] - upper[l]*c[l+1])/d[l];
   }
 }
 
-static double residual_nh2 (scalar * phil, scalar * rhsl,
-			    scalar * resl, void * data)
+static void relax_nh (scalar * pl, scalar * rhsl, int lev,
+                    void * data)
 {
-  double maxres = 0.;
-  foreach (reduction(max:maxres)) {
-    scalar phi, rhs, res, h;
-    int l = 0;
-    double zl = zb[-1], z = zb[], zr = zb[1];
-    for (phi,rhs,res,h in phil,rhsl,resl,hl) {
-      res[] = rhs[];
-      double phit, phib, hb, alphab;
-      if (l == 0) {
-#if 1
-	phib = phi[]; // bottom BC (Neumann)
-#else
-	phib = phi[] - h[]*(zb[1] - zb[-1])*(phi[1] - phi[-1])/sq(2.*Delta);
-#endif
-	hb = h[];
-	alphab = alpha[l];
+  scalar p = pl[0], eta = pl[1];
+  scalar rhs = rhsl[0], surface_rhs = rhsl[1];
+
+  face vector alpha = *((vector *)data);
+
+
+foreach_level_or_leaf (lev) {
+    double lower[nl], diagonal[nl], upper[nl];
+    double base_phi[nl], p0[nl], pc[nl], rphi[nl];
+    bool active[nl];
+
+    for (int l = 0; l < nl; l++) {
+      active[l] = h[0,0,l] > dry;
+      p[0,0,l] = 0.;
+
+      lower[l] = 0.;
+      upper[l] = 0.;
+
+      base_phi[l] = 0.;
+      pc[l] = 0.;
+      rphi[l] = 0.;
+
+      if (active[l]) {
+        diagonal[l] = 1./h[0,0,l];
+
+        if (l + 1 < nl && h[0,0,l+1] > dry)
+          upper[l] = - 1./h[0,0,l];
+
+        if (l > 0 && h[0,0,l-1] > dry) {
+          diagonal[l] += 1./h[0,0,l-1];
+          lower[l] = - 1./h[0,0,l-1];
+        }
       }
       else {
-	scalar phi = phil[l-1], h = hl[l-1];
-	phib = phi[];
-	hb = h[];
-	alphab = alpha[l-1];
+        /* Dry pressure unknown: p_l = 0. */
+        diagonal[l] = 1.;
       }
-      if (l == nl - 1)
-#if 0
-	phit = ((2.*sq(h[])*phib - phi[]*sq(hb)
-		 - 5.*h[]*phi[]*hb - 6.*sq(h[])*phi[])/
-		(sq(hb) + 3.*h[]*hb + 2.*sq(h[])));
-#else
-	phit = (phib - PHIT*phi[])/3.; // top BC (Dirichlet)
-#endif
-      else {
-	scalar s = phil[l+1];
-	phit = s[];
-#if 1 // not much effect
-	res[] += h[]*((s[1] - s[-1])*(zr + h[1] - zl - h[-1]) -
-		      (phi[1] - phi[-1])*(zr - zl))/sq(2.*Delta);
-#endif
-#if 0
-	res[] += h[]*((zr + h[1]/2. - z - h[]/2.)*
-		      (s[1] + s[] - phi[1] - phi[]) -
-		      (z + h[]/2. - zl - h[-1]/2.)*
-		      (s[] + s[-1] - phi[] - phi[-1]))/(2.*Delta);
-#endif
-      }
-      res[] -= alpha[l]*(phit - phi[]) - alphab*h[]*(phi[] - phib)/hb;
-#if 1 // almost no effect
-      foreach_dimension()
-	res[] += gammap[l]*h[]*((h[] + h[-1])*(phi[] - phi[-1]) -
-				(h[] + h[1])*(phi[1] - phi[]))/(2.*sq(Delta));
-#elif 0
-      foreach_dimension()
-	res[] += gammap[l]*sq(h[])*(face_gradient_x (phi, 0) -
-				    face_gradient_x (phi, 1))/Delta;
-#else // almost no effect
-      foreach_dimension()
-	res[] += gammap[l]*h[]*(2.*h[]*phi[] - h[-1]*phi[-1] - h[1]*phi[1])/
-	sq(Delta);
-#endif
-      if (fabs (res[]) > maxres)
-	maxres = fabs (res[]);
-      l++, zl += h[-1], z += h[], zr += h[1];
     }
+
+    eta[] = 0.;
+
+    double base_eta = 0.;
+    double d_eta = rigid ? 0. : 1.;
+
+    foreach_dimension() {
+      double CbL[nl], CtL[nl], DbL[nl], DtL[nl];
+      double CbR[nl], CtR[nl], DbR[nl], DtR[nl];
+      NOT_UNUSED(CbL); NOT_UNUSED(CtL); NOT_UNUSED(DbL); NOT_UNUSED(DtL);
+      NOT_UNUSED(CbR); NOT_UNUSED(CtR); NOT_UNUSED(DbR); NOT_UNUSED(DtR);
+
+      nh_face_coefficients (point, 0, CbL, CtL, DbL, DtL);
+      nh_face_coefficients (point, 1, CbR, CtR, DbR, DtR);
+
+      /*
+      Evaluate the base and unit-eta barotropic responses. The current
+      column pressure remains zero while neighboring columns are frozen.
+      */
+
+      double axL0 = a_baro (eta, 0);
+      double axR0 = a_baro (eta, 1);
+
+      eta[] = 1.;
+      double axL1 = a_baro (eta, 0);
+      double axR1 = a_baro (eta, 1);
+      eta[] = 0.;
+
+      double divq_base = 0.;
+
+      for (int l = 0; l < nl; l++) {
+        double aboveL = l + 1 < nl ? p[-1,0,l+1] : 0.;
+        double aboveR = l + 1 < nl ? p[1,0,l+1]  : 0.;
+
+        /* Pressure fluxes containing only neighboring columns. */
+
+        double qpL = gmetric (0)*hf.x[0,0,l]*
+          (CbL[l]*p[-1,0,l] + CtL[l]*aboveL);
+        double qpR = gmetric (1)*hf.x[1,0,l]*
+          (DbR[l]*p[1,0,l] + DtR[l]*aboveR);
+
+        divq_base += qpR - qpL;
+
+        double qL = theta_H*hf.x[0,0,l]*axL0 - qpL;
+        double qR = theta_H*hf.x[1,0,l]*axR0 - qpR;
+
+        double qeL = hf.x[0,0,l]*(axL1 - axL0);
+        double qeR = hf.x[1,0,l]*(axR1 - axR0);
+
+        /*
+        A flux in layer l contributes to rows l and l + 1. This is
+        the dual-divergence stencil without the *_below temporaries.
+        */
+        if (active[l]) {
+          base_phi[l] -= CbR[l]*qR + DbL[l]*qL;
+          pc[l] -= theta_H*(CbR[l]*qeR + DbL[l]*qeL);
+        }
+
+        if (l + 1 < nl && active[l+1]) {
+          base_phi[l+1] -= CtR[l]*qR + DtL[l]*qL;
+          pc[l+1] -= theta_H*(CtR[l]*qeR + DtL[l]*qeL);
+        }
+      }
+
+      double divg0 = (alpha.x[1]*axR0 - alpha.x[]*axL0)
+        /(Delta*cm[]);
+      double divg1 = (alpha.x[1]*axR1 - alpha.x[]*axL1)
+        /(Delta*cm[]);
+
+      divq_base /= Delta*cm[];
+
+      base_eta -= divg0 + theta_H*sq(dt)*divq_base;
+      d_eta -= divg1 - divg0;
+
+      double surface_factor = theta_H*sq(dt)/(Delta*cm[]);
+      double gmL = gmetric (0), gmR = gmetric (1);
+
+      for (int l = 0; l < nl; l++) {
+        if (active[l])
+          diagonal[l] += gmetric (1)*hf.x[1,0,l]*sq (CbR[l])
+                      +  gmetric (0)*hf.x[0,0,l]*sq (DbL[l]);
+
+        if (l + 1 < nl && active[l+1])
+           diagonal[l+1] += gmetric (1)*hf.x[1,0,l]*sq (CtR[l])
+                    + gmetric (0)*hf.x[0,0,l]*sq (DtL[l]);
+
+        if (l + 1 < nl && active[l] && active[l+1]) {
+           double coupling = gmetric (1)*hf.x[1,0,l]*CbR[l]*CtR[l]
+                    + gmetric (0)*hf.x[0,0,l]*DbL[l]*DtL[l];
+
+          upper[l] += coupling;
+          lower[l+1] += coupling;
+        }
+
+        if (h[-1,0,l] + h[0,0,l] > dry) {
+          double f = surface_factor*gmL*hf.x[0,0,l];
+
+          if (active[l])
+            rphi[l] += f*DbL[l];
+
+          if (l + 1 < nl && active[l+1])
+            rphi[l+1] += f*DtL[l];
+        }
+
+        if (h[0,0,l] + h[1,0,l] > dry) {
+          double f = surface_factor*gmR*hf.x[1,0,l];
+          if (active[l])
+            rphi[l] -= f*CbR[l];
+
+          if (l + 1 < nl && active[l+1])
+            rphi[l+1] -= f*CtR[l];
+        }
+      }
+    }
+
+    for (int l = 0; l < nl; l++)
+      p0[l] = active[l] ? rhs[0,0,l] - base_phi[l] : 0.;
+
+    nh_thomas_solve (lower, diagonal, upper, p0, pc);
+
+    double r_p0 = 0., r_pc = 0.;
+
+    for (int l = 0; l < nl; l++) {
+      r_p0 += rphi[l]*p0[l];
+      r_pc += rphi[l]*pc[l];
+    }
+
+    double denominator = d_eta - r_pc;
+    assert (fabs (denominator) > 0.);
+
+    double new_eta =
+      (surface_rhs[] - base_eta - r_p0)/denominator;
+
+    for (int l = 0; l < nl; l++)
+      p[0,0,l] = active[l] ? p0[l] - new_eta*pc[l] : 0.;
+    eta[] = new_eta;
   }
-  return maxres;
 }
 
-static double residual_nh3 (scalar * phil, scalar * rhsl,
-			    scalar * resl, void * data)
-{
-  double maxres = 0.;
-  foreach (reduction(max:maxres)) {
-    double a[nl], b[nl], c[nl], d[nl]; // the tridiagonal system
-    matrix (point, phil, rhsl, a, b, c, d);
-    
-    scalar phi, rhs, res, h;
-    int l = 0;
-    for (phi,rhs,res,h in phil,rhsl,resl,hl) {
-      res[] = rhs[];
-      double phit, phib, hb, alphab;
-      if (l == 0) {
-	phib = phi[]; // bottom BC (Neumann)
-	hb = h[];
-	alphab = alpha[l];
-      }
-      else {
-	scalar phi = phil[l-1], h = hl[l-1];
-	phib = phi[];
-	hb = h[];
-	alphab = alpha[l-1];
-      }
-      if (l == nl - 1)
-	phit = (phib - PHIT*phi[])/3.; // top BC (Dirichlet)
-      else {
-	scalar s = phil[l+1];
-	phit = s[];
-      }
-      res[] -= alpha[l]*(phit - phi[]) - alphab*h[]*(phi[] - phib)/hb;
-      foreach_dimension()
-	res[] += gammap[l]*h[]*((h[] + h[-1])*(phi[] - phi[-1]) -
-				(h[] + h[1])*(phi[1] - phi[]))/(2.*sq(Delta));
+/**
+## Coupled pressure solution
 
-#if 0
-      double res2 = d[l] - b[l]*phi[];
-      if (l > 0) {
-	scalar phim = phil[l-1];
-	res2 -= a[l]*phim[];
-      }
-      if (l < nl - 1) {
-	scalar phip = phil[l+1];
-	res2 -= c[l]*phip[];
-      }
-
-      fprintf (stderr, "res: %d %g %g\n", l, res[], res2);
-#endif
-      
-      if (fabs (res[]) > maxres)
-	maxres = fabs (res[]);
-      l++;
-    }
-  }
-  return maxres;
-}
-
-scalar phit = zeroc;
+The predictor defect is assembled using $D_v$ and $D_h$.
+After the coupled solve, the non-hydrostatic pressure gradient is added
+once to the face acceleration and to the midpoint flux. The summed
+gradient `su` is retained for the second-pass free-surface correction
+in `implicit.h`.
+*/
 
 event pressure (i++)
 {
-  scalar * rhsl = list_clone (phil);
-  foreach() {
-    scalar rhs, h, qz;
-    face vector uf;
-    int l = 0;
-    double zl = zb[-1], zr = zb[1];
-    vector q;
-    for (rhs,h,qz,uf,q in rhsl,hl,qzl,ufl,ql) {
-      rhs[] = qz[] - h[]*(uf.x[] + uf.x[1])*(zr + h[1] - zl - h[-1])/(4.*Delta);
-      if (l > 0) {
-	scalar qzm = qzl[l-1], hm = hl[l-1];
-	rhs[] -= h[]*qzm[]/hm[];
-	vector ufm = ufl[l-1];
-	rhs[] += h[]*(ufm.x[] + ufm.x[1])*(zr - zl)/(4.*Delta);
+
+  scalar rhs = new scalar[nl];
+  double h1 = 0., v1 = 0.;
+
+  foreach (reduction(+:h1) reduction(+:v1)) {
+
+    /*
+    Accumulate the mid-step defect S = D_v w + D_h Q.
+    Start with the vertical contribution.
+    */
+
+    foreach_layer() {
+      if (h[] > dry) {
+        double below =
+          point.l > 0 && h[0,0,-1] > dry ? w[0,0,-1] : 0.;
+        rhs[] = - (w[] - below);
       }
-      foreach_dimension()
-	rhs[] += h[]*((h[] + h[1])*uf.x[1] - (h[] + h[-1])*uf.x[])/(2.*Delta);
-      rhs[] /= dt;
-      l++, zl += h[-1], zr += h[1];
+      else {
+        rhs[] = 0.;
+        w[] = 0.;
+        phi[] = 0.;
+      }
     }
-  }
-  
-  restriction (hl);
-  mgp = mg_solve (phil, rhsl, residual_nh, relax_nh, &phit,
-		  nrelax = 4, res = NULL, minlevel = 1, tolerance = TOLERANCE);
-  delete (rhsl), free (rhsl);
-  
-  foreach_face() {
-    double ac[nl], bc[nl][2], cc[nl];
-    coeffs1 (point, hl, ac, bc, cc);
 
-    scalar phi, h;
-    vector uf, a;
-    int l = 0;
-    for (phi,uf,a,h in phil,ufl,al,hl) {
-      scalar phit = l < nl - 1 ? phil[l+1] : phi;
-      scalar phib = l > 0 ? phil[l-1] : phi;
-      double ax = - fm.x[]*(ac[l]*phib[-1] + bc[l][0]*phi[-1] + cc[l]*phit[-1] +
-			    ac[l]*phib[] + bc[l][1]*phi[] + cc[l]*phit[])/
-	((h[] + h[-1])/2.);
-      uf.x[] -= dt*ax;
-      a.x[] -= ax;
-      l++;
+    /* Add the horizontal divergence direction by direction. */
+
+    foreach_dimension() {
+      double CbL[nl], CtL[nl], DbL[nl], DtL[nl];
+      double CbR[nl], CtR[nl], DbR[nl], DtR[nl];
+      NOT_UNUSED(CbL); NOT_UNUSED(CtL); NOT_UNUSED(DbL); NOT_UNUSED(DtL);
+      NOT_UNUSED(CbR); NOT_UNUSED(CtR); NOT_UNUSED(DbR); NOT_UNUSED(DtR);
+
+      nh_face_coefficients (point, 0, CbL, CtL, DbL, DtL);
+      nh_face_coefficients (point, 1, CbR, CtR, DbR, DtR);
+
+      for (int l = 0; l < nl; l++) {
+        if (h[0,0,l] > dry) {
+          double dh = - CbR[l]*hu.x[1,0,l]
+                      - DbL[l]*hu.x[0,0,l];
+
+          if (l > 0)
+            dh -= CtR[l-1]*hu.x[1,0,l-1]
+                + DtL[l-1]*hu.x[0,0,l-1];
+
+          rhs[0,0,l] -= dh;
+        }
+      }
     }
+
+    /* rhs_phi = -S/(theta_H*dt). */
+
+    foreach_layer() {
+      if (h[] > dry)
+        rhs[] /= theta_H*dt;
+      else {
+        rhs[] = 0.;
+        w[] = 0.;
+        phi[] = 0.;
+      }
+      h1 += dv()*h[];
+      v1 += dv();
+    }
+
   }
 
-  correct_qz (dt, phit);
+  /* All geometry used on coarse multigrid levels must be restricted. */
+
+  restriction ({zb, h, hf, alpha_eta});
+
+  double hbar = h1/v1;
+  double scale = hbar/sq(dt);
+  double tolerance = TOLERANCE*scale;
+
+  scalar res;
+  if (res_eta.i >= 0)
+    res = new scalar[nl];
+
+  mgp = mg_solve ({phi, eta_r}, {rhs, rhs_eta},
+                  residual_nh, relax_nh, &alpha_eta,
+                  res = res_eta.i >= 0 ? (scalar *){res, res_eta} : NULL,
+                  nrelax = 4, minlevel = 1,
+                  tolerance = tolerance);
+
+  delete ({rhs});
+  if (res_eta.i >= 0)
+    delete ({res});
+
+  face vector su[];
+  foreach_face () {
+    su.x[] = 0.;
+    hpg (pg, phi, 0, {
+      ha.x[] += pg;
+      hu.x[] += theta_H*dt*pg;
+      su.x[] -= pg;
+    });
+  }
+
+  foreach() {
+    double wmax = HUGE;
+    if (breaking < HUGE) {
+      wmax = 0.;
+      foreach_layer()
+	wmax += h[];
+      wmax = wmax > 0. ? breaking*sqrt(G*wmax) : 0.;
+    }
+    foreach_layer() {
+      if (h[] > dry) {
+        bool above_active =
+          point.l < nl - 1 && h[0,0,1] > dry;
+        double above = above_active ? phi[0,0,1] : 0.;
+
+        w[] -= dt*(above - phi[])/h[];
+      }
+      else {
+        w[] = 0.;
+        phi[] = 0.;
+      }
+      if (fabs(w[]) > wmax)
+        w[] = (w[] > 0. ? 1. : -1.)*wmax;
+    }
+    foreach_dimension()
+      rhs_eta[] += theta_H*sq(dt)*(su.x[1] - su.x[])/(Delta*cm[]);
+  }
 }
 
 event cleanup (i = end, last) {
-  free (alpha), alpha = NULL;
-  free (gammap), gammap = NULL;
-  delete (qzl), free (qzl), qzl = NULL;
-  delete (phil), free (phil), phil = NULL;
+  delete ({w, phi});
 }

@@ -1,7 +1,7 @@
 # DESIGN.md — Basilisk layered solver (`$BASILISK/layered`)
 
 Design/workflow document for the vertically-Lagrangian multilayer solver
-living in `$BASILISK/layered` (`$BASILISK` = `/home/jacqhugo/basilisk/src`).
+living in `src/layered`.
 It is meant to be sufficient for a fresh agent to understand the specificities
 of the code before reading or modifying it. Theoretical background:
 Popinet (2020), hal-02365730 (see `layered/README`).
@@ -327,8 +327,6 @@ sequential:
 
 ### A.1 `nh-staggered.h` — staggered non-hydrostatic extension
 
-(The copy in `sandbox/bderembl/libs/nh-staggered.h` is byte-identical to
-`$BASILISK/layered/nh-staggered.h`.)
 
 **Staggering.** Unlike `nh.h` (colocated `w`/`phi`, Keller box scheme),
 `w_l` is stored at the **center** of layer `l` and `phi_l` at its **lower
