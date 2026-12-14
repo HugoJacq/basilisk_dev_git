@@ -1,3 +1,35 @@
+# Report — face_vector_gpu (issue #5)
+
+**Status:** reproduced (GPU), fix not started
+**Last updated:** 2026-12-14
+
+## Reproduction results (2026-12-14, branch `bugfix/5-face_vector_gpu`)
+
+All runs from `bug_face_vector_gpu/` with the local `Makefile`
+(`include $(BASILISK)/Makefile.defs`), `BASILISK=<repo>/src` (dev tree).
+
+| test | CPU reference | GPU (OpenGL, `.gpu.tst`) | GPU (CUDA, `.cuda.tst`) |
+|---|---|---|---|
+| `bug_face_vector_gpu.c` | PASS tree + multigrid (all ghost errors 0) | — | **FAIL**: every ghost reads 0, max err ~23–25 |
+| `gpu_periodic_face_bc.c` | PASS multigrid: `left=1, right=1, diff=0` | **FAIL**: `left=1, right=2, diff=1` | — |
+| `gpu_vertex_scalar_bc_zero.c` | PASS multigrid: `min(phi)=1` | **FAIL**: `min(phi)=0` | — |
+| `gpu_vector_component_bc.c` | PASS per upstream (`-DCPU`: `top_ghost=1`) | **FAIL**: `top_ghost=-1` | — |
+
+Commands: CPU `make <name>.tst` (for the three sandbox files a CPU variant
+with `#include "grid/multigrid.h"` was used, since the verbatim
+`grid/gpu/multigrid.h` include selects the gpu backend and conflicts with
+`-grid=multigrid` in this tree); GPU `make __NV_PRIME_RENDER_OFFLOAD=1
+__GLX_VENDOR_LIBRARY_NAME=nvidia <name>.gpu.tst`, CUDA umbrella
+`make __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia
+bug_face_vector_gpu.cuda.tst`. `libgpu.a` had to be built once in
+`src/grid/gpu` (`make libgpu.a`) for the OpenGL backend to link.
+
+Conclusion: all four bugs reproduce exactly as described upstream; CPU
+backends are correct, the GPU `apply_bc`/`gpu_boundary_level` path is broken
+in all four facets.
+
+---
+
 # Report 4 — The GPU ghost-cell problem: diagnosis and fix plan
 
 AI report (GLM5.3), vibe session b080d918

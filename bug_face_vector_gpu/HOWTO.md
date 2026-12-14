@@ -68,13 +68,27 @@ The per-seam error summary at the end is precisely the checklist.
 
 ## 4. The development loop
 
-One iteration is one compile + seconds of runtime:
+One iteration is one compile + seconds of runtime. From this folder (local
+`Makefile` includes `$(BASILISK)/Makefile.defs`; use the dev tree,
+`BASILISK=<repo>/src`):
 
 ```
-# edit gpu/grid.h / gpu/gpu.h in the basilisk tree, then:
-qcc -autolink -O2 -grid=cuda/multigrid bug_face_vector_gpu.c -o bfv_gpu
-__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./bfv_gpu
+make bug_face_vector_gpu.tst                 # CPU tree reference (PASS)
+make bug_face_vector_gpu.ctst                # CPU multigrid reference (PASS)
+make __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
+     bug_face_vector_gpu.cuda.tst              # CUDA GPU (FAIL today)
+make __NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
+     gpu_periodic_face_bc.gpu.tst              # OpenGL GPU sandbox test (FAIL today)
+# same .gpu.tst pattern for gpu_vertex_scalar_bc_zero and gpu_vector_component_bc
 ```
+
+CPU references for the three sandbox files: compile a copy with the include
+swapped to `grid/multigrid.h` (`sed 's|grid/gpu/multigrid.h|grid/multigrid.h|'`,
+`gpu_vector_component_bc.c` also needs the default tree + `-DCPU`), because the
+verbatim `grid/gpu/multigrid.h` include selects the gpu backend. First GPU
+build of the OpenGL backend needs `make libgpu.a` once in `src/grid/gpu`.
+Log of each run is in `<name>/log` (or `clog` for `.ctst`), last line
+`PASS`/`FAIL`; a `pass` marker file appears on success.
 
 Run the CPU multigrid build first as the behavioural reference (it is
 bitwise-exact by construction of the analytic expectation), then diff
