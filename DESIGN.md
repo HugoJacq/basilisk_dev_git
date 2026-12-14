@@ -216,6 +216,13 @@ throughout `layered/`:
 
 ## 5. Practical notes for working with the code
 
+- **Running tests/examples:** any `.c` file can be compiled and run with the
+  Basilisk Makefile: `make <name>.tst` (add flags via
+  `CFLAGS='-DGAUSS_SEIDEL=1' make <name>.tst`). The stderr of the run is in
+  `<name>/log` (last line typically `PASS`/`FAIL`) and a `pass` marker file
+  is created on success. Example: `CFLAGS='-DGAUSS_SEIDEL=1' make breaking.tst`.
+  To limit a run by iteration count, put a condition on the event, e.g.
+  `event ghost_check (i++; i <= 10)`.
 - **Include order matters**: `hydro.h` first (it includes `run.h` and
   `diffusion.h`), then extensions (`implicit.h` is pulled in by `nh.h` /
   `nh-staggered.h`), then physics modules. `nh.h` and `nh-staggered.h` are
