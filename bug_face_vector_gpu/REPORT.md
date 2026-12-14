@@ -28,6 +28,27 @@ Conclusion: all four bugs reproduce exactly as described upstream; CPU
 backends are correct, the GPU `apply_bc`/`gpu_boundary_level` path is broken
 in all four facets.
 
+## Fix ① — vertex-scalar ghosts zeroed by `apply_bc` (2026-12-14)
+
+**Change** (`src/grid/gpu/grid.h` only): guard every boundary-condition call in
+`apply_bc()` and the `boundary_top/bottom/front/back` helpers on the
+relevant BC slot being non-NULL — mirroring the CPU guard
+`sb.boundary[d] && sb.boundary[d] != periodic_bc` in
+`grid/multigrid.h:box_boundary_level` (vertex scalars get NULL slots from
+`cartesian_init_vertex_scalar`, and NULL used to compile to `(0)` in the
+shader, zeroing right/top/front boundary vertices).
+
+**Results after the fix** (OpenGL `.gpu.tst` / CUDA `.cuda.tst`):
+
+| test | before | after |
+|---|---|---|
+| `gpu_vertex_scalar_bc_zero.gpu` | FAIL `min(phi)=0` | **PASS `min(phi)=1`** (exit 0, pass marker) |
+| `src/test/boundary_face.gpu` (regression) | PASS | PASS (pass marker) |
+| `gpu_periodic_face_bc.gpu` | FAIL `diff=1` | FAIL `diff=1` (bug ② untouched) |
+| `gpu_vector_component_bc.gpu` | FAIL `top_ghost=-1` | `top_ghost=2.6e31` (bug ③ still open: sibling BC not bound, now skipped instead of misdispatched) |
+| `bug_face_vector_gpu` (`.gpu` and `.cuda`) | FAIL ghosts=0 | FAIL (bug ④, explicit `boundary()` fill, untouched) |
+| `bug_face_vector_gpu` CPU tree/multigrid | PASS | PASS (gpu/grid.h not used on CPU) |
+
 ---
 
 # Report 4 — The GPU ghost-cell problem: diagnosis and fix plan

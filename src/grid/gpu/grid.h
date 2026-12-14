@@ -799,8 +799,9 @@ static void boundary_top (Point point, int i, int k)
 #elif dimension == 3
       scalar b = (s.v.x.i < 0 ? s : s.i == s.v.y.i ? s.v.x : s.i == s.v.z.i ? s.v.y : s.v.z);
 #endif
-      foreach_blockf(s)
-	s[i,-bc_period_y,k] = b.boundary_top (neighborp(i,0,k), neighborp(i,-bc_period_y,k), s, &data);
+      if (b.boundary_top)
+	foreach_blockf(s)
+	  s[i,-bc_period_y,k] = b.boundary_top (neighborp(i,0,k), neighborp(i,-bc_period_y,k), s, &data);
     }
 }
 
@@ -814,8 +815,9 @@ static void boundary_bottom (Point point, int i, int k)
 #elif dimension == 3
       scalar b = (s.v.x.i < 0 ? s : s.i == s.v.y.i ? s.v.x : s.i == s.v.z.i ? s.v.y : s.v.z);
 #endif
-      foreach_blockf(s)
-	s[i,bc_period_y,k] = b.boundary_bottom (neighborp(i,0,k), neighborp(i,bc_period_y,k), s, &data);
+      if (b.boundary_bottom)
+	foreach_blockf(s)
+	  s[i,bc_period_y,k] = b.boundary_bottom (neighborp(i,0,k), neighborp(i,bc_period_y,k), s, &data);
     }
 }
 
@@ -826,8 +828,9 @@ static void boundary_front (Point point, int i, int j)
   for (scalar s in apply_bc_list)
     if (!s.face || s.i != s.v.z.i) {
       scalar b = (s.v.x.i < 0 ? s : s.i == s.v.z.i ? s.v.x : s.i == s.v.x.i ? s.v.y : s.v.z);
-      foreach_blockf(s)
-	s[i,j,-bc_period_z] = b.boundary_front (neighborp(i,j,0), neighborp(i,j,-bc_period_z), s, &data);
+      if (b.boundary_front)
+	foreach_blockf(s)
+	  s[i,j,-bc_period_z] = b.boundary_front (neighborp(i,j,0), neighborp(i,j,-bc_period_z), s, &data);
     }
 }
 
@@ -837,8 +840,9 @@ static void boundary_back (Point point, int i, int j)
   for (scalar s in apply_bc_list)
     if (!s.face || s.i != s.v.z.i) {
       scalar b = (s.v.x.i < 0 ? s : s.i == s.v.z.i ? s.v.x : s.i == s.v.x.i ? s.v.y : s.v.z);
-      foreach_blockf(s)
-	s[i,j,bc_period_z] = b.boundary_back (neighborp(i,j,0), neighborp(i,j,bc_period_z), s, &data);
+      if (b.boundary_back)
+	foreach_blockf(s)
+	  s[i,j,bc_period_z] = b.boundary_back (neighborp(i,j,0), neighborp(i,j,bc_period_z), s, &data);
     }
 }
 #endif
@@ -895,7 +899,7 @@ void apply_bc (Point point)
   // centered BCs
   if (point.i == GHOSTS) { // left
     for (scalar s in apply_bc_list)
-      if (!s.face || s.i != s.v.x.i)
+      if ((!s.face || s.i != s.v.x.i) && s.boundary_left)
 	foreach_blockf(s)
 	  s[bc_period_x,0,0] = s.boundary_left (point, neighborp(bc_period_x,0,0), s, &data);
     if (point.j == GHOSTS) {
@@ -925,7 +929,7 @@ void apply_bc (Point point)
   }
   if (point.i == N*Dimensions.x + GHOSTS - 1) { // right
     for (scalar s in apply_bc_list)
-      if (!s.face || s.i != s.v.x.i)
+      if ((!s.face || s.i != s.v.x.i) && s.boundary_right)
 	foreach_blockf(s)
 	  s[-bc_period_x,0,0] = s.boundary_right (point, neighborp(-bc_period_x,0,0), s, &data);
     if (point.j == GHOSTS) {
