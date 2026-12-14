@@ -166,6 +166,11 @@ int main ()
   fprintf (stderr, "NaN ghost values     : %d\n", nanc);
 
   double tol = 1e-10;
+#if SINGLE_PRECISION
+  // GPU backends store fields as single-precision floats: the ghost
+  // values are exact periodic images up to round-off.
+  tol = 1e-4;
+#endif
   if (ec > tol || eby > tol || ety > tol || elx > tol || erx > tol ||
       nanc > 0) {
     fprintf (stderr, "FAIL: periodic ghost values are wrong\n");

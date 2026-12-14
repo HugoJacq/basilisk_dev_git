@@ -1741,12 +1741,40 @@ void reset_gpu (void * alist, double val)
     }
 }
 
+/**
+## fix(face_vector_gpu): boundary conditions for GPU-resident fields
+
+`gpu_boundary_level()` only fills the boundary ghosts of fields whose
+up-to-date copy is on the CPU (`gpu.stored > 0`). For fields which live
+on the GPU (`gpu.stored <= 0`), the host copy is stale (in particular
+its ghost cells), so applying the CPU boundary machinery on it would
+fill the wrong values, and the device ghost buffers the shaders read
+would not be refreshed at all: an explicit `boundary ({...})` was thus
+a silent no-op for fields written by GPU loops.
+
+This wrapper first synchronizes the host copy of GPU-resident fields
+(and marks it as the reference copy, so that it is re-uploaded to the
+device at the next use), then applies the standard CPU boundary
+machinery, which fills all ghost layers of centered and face fields,
+on all (periodic and non-periodic) boundaries. */
+
+static void gpu_boundary_level_sync (scalar * list, int l)
+{
+  for (scalar s in list)
+    if (!is_constant(s) && s.gpu.stored <= 0) {
+      gpu_cpu_sync_scalar (s.i, s.block, grid_data(), field_size(), GPU_READ);
+      s.gpu.stored = 1; // the host copy is now the reference copy
+    }
+  gpu_boundary_level (list, l);
+}
+
 void gpu_init_grid (int n)
 {
   if (grid && n == N)
     return;
   gpu_free_grid();
   init_grid (n);
+  boundary_level = gpu_boundary_level_sync;
   grid = realloc (grid, sizeof (GridGPU));
   /* GPUs drivers often generate floating-point exceptions... turn them off */
   disable_fpe (FE_DIVBYZERO|FE_INVALID);
@@ -2331,29 +2359,60 @@ static Shader * setup_shader (ForeachData * loop, const RegionParameters * regio
 	fprintf (stderr, " %s", s.name);
     fputc ('\n', stderr);
 #endif
-    int nvar = datasize/sizeof(real);
-    _Attributes backup[nvar];
-    memcpy (backup, _attribute, nvar*sizeof(_Attributes));
-    foreach (gpu) {
+    /**
+    fix(face_vector_gpu): the in-shader apply_bc() only fills the
+    first ghost layer of periodic boundaries (and not the ghost faces
+    normal to the periodic directions). On periodic domains we thus
+    apply the (complete) host-side boundary machinery instead (which
+    synchronizes the host copy and fills all ghost layers/faces), and
+    upload the result to the GPU. */
+
+    bool periodic = Period.x || Period.y
+#if dimension == 3
+      || Period.z
+#endif
+      ;
+    if (periodic) {
+      scalar * list = NULL;
       for (scalar s in listc)
-	s[] = s[]; // does nothing but ensures that BCs are applied at the end of the loop
+	list = list_prepend (list, s);
       foreach_dimension()
 	for (scalar s in listf_x)
-	  s[] = s[];
+	  list = list_prepend (list, s);
+      gpu_boundary_level_sync (list, -1);
+      gpu_cpu_sync (baseblock, GPU_WRITE, loop->fname, loop->line);
+      free (list);
+      for (scalar s in listc)
+	s.stencil.bc |= s_centered;
+      foreach_dimension()
+	for (scalar s in listf_x)
+	  s.stencil.bc |= s_face;
     }
-    memcpy (_attribute, backup, nvar*sizeof(_Attributes));
-    for (scalar s in listc) {
-      s.stencil.bc |= s_centered;
-      s.gpu.stored = -1;
-    }
-    free (listc); 
-    foreach_dimension() {
-      for (scalar s in listf_x) {
-        s.stencil.bc |= s_face;
+    else {
+      int nvar = datasize/sizeof(real);
+      _Attributes backup[nvar];
+      memcpy (backup, _attribute, nvar*sizeof(_Attributes));
+      foreach (gpu) {
+	for (scalar s in listc)
+	  s[] = s[]; // does nothing but ensures that BCs are applied at the end of the loop
+	foreach_dimension()
+	  for (scalar s in listf_x)
+	    s[] = s[];
+      }
+      memcpy (_attribute, backup, nvar*sizeof(_Attributes));
+      for (scalar s in listc) {
+	s.stencil.bc |= s_centered;
 	s.gpu.stored = -1;
       }
-      free (listf_x);
+      foreach_dimension()
+	for (scalar s in listf_x) {
+	  s.stencil.bc |= s_face;
+	  s.gpu.stored = -1;
+	}
     }
+    free (listc);
+    foreach_dimension()
+      free (listf_x);
     apply_bc_list = loop->dirty;
   }
   
@@ -2454,8 +2513,22 @@ bool gpu_end_stencil (ForeachData * loop,
     free (loop->listc), loop->listc = NULL;
     foreach_dimension()
       free (loop->listf.x), loop->listf.x = NULL;
+    /**
+    fix(face_vector_gpu): the in-shader apply_bc() only fills the
+    first ghost layer of periodic boundaries (and not the ghost faces
+    normal to the periodic directions). Marking the fields as "BCs
+    applied" here would then make any later boundary() a silent
+    no-op, leaving the other ghost layers/faces unfilled. We thus
+    keep periodic fields dirty, so that the (complete) host-side
+    boundary machinery re-applies their boundary conditions (see
+    gpu_boundary_level_sync()). */
+    bool periodic_bc_domain = Period.x || Period.y
+#if dimension == 3
+      || Period.z
+#endif
+      ;
     for (scalar s in loop->dirty)
-      s.stencil.bc = s_centered|s_face;
+      s.stencil.bc = periodic_bc_domain ? 0 : s_centered|s_face;
     free (loop->dirty), loop->dirty = NULL;
   }
   else {
