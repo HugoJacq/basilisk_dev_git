@@ -1,16 +1,15 @@
 /**
 # Periodic ghost cells: shared memory (tree) vs separate copies (multigrid)
 
-A self-contained demonstration of how the two CPU grid backends of
-Basilisk store the *periodic ghost cells* — the extra cells beyond a
-periodic boundary which hold the values of the cells on the other side
-of the domain:
+How the two CPU grid backends of Basilisk store the periodic ghost cells — the
+extra cells beyond a periodic boundary which hold the values of the cells on the
+other side of the domain:
 
 * **tree** (the default quadtree/octree grid): a periodic ghost cell
   *is* the wrapped cell — one and the same memory. Writing into a cell
   is instantly visible through the ghost on the other side.
 * **multigrid** (`-grid=multigrid`, the uniform Cartesian grid): the
-  ghost cell is a *separate copy* which must be explicitly refreshed
+  ghost cell is a separate copy which must be explicitly refreshed
   with `boundary()`; whatever is written into the wrapped cell stays
   invisible through the ghost until then.
 
@@ -27,44 +26,10 @@ The program does two things on a tiny $2\times2$ periodic domain:
 
 Build on both backends and compare the output:
 ~~
-qcc -autolink -O2 -disable-dimensions bug_ghost_refresh_cpu.c -o bgr_tree
-qcc -autolink -O2 -disable-dimensions -grid=multigrid bug_ghost_refresh_cpu.c -o bgr_mg
+make bug_ghost_refresh_cpu.tst
+CFLAGS='-grid=multigrid' make bug_ghost_refresh_cpu.tst
 ~~
-
-## Measured output
-
-**tree** (`bgr_tree`):
-~~
-1) aliasing check
-   ghost address:   0x...f50
-   wrapped address: 0x...f50        <- same address
-   ghost value: 1 before, 42 after writing 42 into the wrapped cell
-   -> SAME memory: the ghost *is* the wrapped cell (tree)
-2) three red-black iterations:
-   max difference after 3 iterations: 0
-~~
-
-**multigrid** (`bgr_mg`):
-~~
-1) aliasing check
-   ghost address:   0x...9f0
-   wrapped address: 0x...a00        <- different addresses
-   ghost value: 1 before, 1 after   <- the write is invisible
-   -> DIFFERENT memory: the ghost is a stale copy (multigrid)
-2) three red-black iterations:
-   cell (-0.25,-0.25): unrefreshed -0.041016   refreshed 0.000000
-   cell (-0.25, 0.25): unrefreshed  0.042969   refreshed 0.062500
-   cell ( 0.25,-0.25): unrefreshed  0.042969   refreshed 0.062500
-   cell ( 0.25, 0.25): unrefreshed -0.041016   refreshed 0.000000
-   max difference after 3 iterations: 0.041
-~~
-
-On the tree the two runs are bitwise identical (refreshing memory that
-is already shared is a no-op). On the multigrid the unrefreshed ghosts
-keep their initial values, the sweeps across the periodic boundary use
-stale data, and after three iterations the two solutions differ by
-$\sim 4\%$ — this is the mechanism by which a relaxation without an
-inter-pass ghost refresh introduces noise at a periodic boundary. */
+*/
 
 #include "utils.h"
 
@@ -72,7 +37,7 @@ scalar a[], af[], rhs[];
 
 /**
 Red-black Gauss-Seidel update of one cell for the periodic Poisson
-problem, at an explicit `Point`. This is a *direct* access (outside
+problem, at an explicit `Point`. This is a direct access (outside
 any `foreach` loop): no automatic ghost refresh applies here. */
 
 static void relax_cell (Point point, scalar f, scalar rhs, double dlt)

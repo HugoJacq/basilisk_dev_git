@@ -10,9 +10,10 @@ the **last line of stderr** is `PASS` if the final mismatch is < 1e-6,
 `FAIL` otherwise.
 
 ~~~
-qcc -autolink -O2 -disable-dimensions -grid=multigrid breaking.c -o breaking_mg -lm
-./breaking_mg 2>&1
-~~~ */
+make linear.tst
+~~~ 
+
+*/
 
 #include "grid/multigrid.h"
 #include "layered/hydro.h"
@@ -20,13 +21,8 @@ qcc -autolink -O2 -disable-dimensions -grid=multigrid breaking.c -o breaking_mg 
 #include "layered/remap.h"
 
 double k_ = 4.*pi, h_ = 1., g_ = 9.81, ak = 0.05;
-
 double ghost_dmax = 0.;
 
-// static void final_verdict (void)
-// {
-//   fprintf (stderr, "%s\n", (ghost_dmax < 1e-6) ? "PASS" : "FAIL");
-// }
 
 int main ()
 {
@@ -39,7 +35,6 @@ int main ()
   CFL = 0.5;
   DT = 0.001;
   dtmax = DT;
-  //atexit (final_verdict);   // print PASS/FAIL as the very last stderr line
   run();
 }
 
