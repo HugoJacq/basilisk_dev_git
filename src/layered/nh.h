@@ -178,7 +178,11 @@ static void relax_nh (scalar * phil, scalar * rhsl, int lev, void * data)
 #if GAUSS_SEIDEL || _GPU
   for (int parity = 0; parity < 2; parity++) {
     foreach_level_or_leaf (lev)
+  #if dimension == 1
+      if (level == 0 || (point.i + parity) % 2)
+  #else
       if (level == 0 || ((point.i + parity) % 2) != (point.j % 2))
+  #endif
 #else
   foreach_level_or_leaf (lev)
 #endif

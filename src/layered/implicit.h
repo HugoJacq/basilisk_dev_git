@@ -86,7 +86,11 @@ static void relax_hydro (scalar * ql, scalar * rhsl, int lev, void * data)
 #if GAUSS_SEIDEL || _GPU // Gauss-Seidel relaxation
   for (int parity = 0; parity < 2; parity++) {
     foreach_level_or_leaf (lev)
-      if (level == 0 || ((point.i + parity) % 2) != (point.j % 2))
+#if dimension == 1                                              
+    if (level == 0 || (point.i + parity) % 2)                   
+#else                                                           
+    if (level == 0 || ((point.i + parity) % 2) != (point.j % 2))
+#endif                                                          
 #else
   foreach_level_or_leaf (lev)
 #endif

@@ -1,37 +1,38 @@
 # HOWTO: ghost_refresh_cpu
 ## What the code does (3–5 lines)
-`bug_ghost_refresh_cpu.c` is a self-contained demo (no solver needed) of why
-periodic ghost cells must be refreshed between red-black colour passes on
-backends where they are separate memory (CPU multigrid), while the tree
-backend needs nothing (ghosts are memory-aliased). It runs an aliasing
-check plus 3 red-black Gauss–Seidel iterations of a periodic Poisson
-problem, once with and once without an inter-pass `boundary_level()`.
-The fix itself is `fix_relax_ghosts.patch`, which adds that inter-pass
-`boundary_level (phil, lev)` to `relax_nh` (`src/layered/nh.h`) and
-`relax_hydro` (`src/layered/implicit.h`).
+`bug_ghost_refresh_cpu.c` shows that on the tree backend the periodic
+ghost cell *is* the wrapped cell (shared memory), while on
+`-grid=multigrid` it is a separate, stale copy. `linear.c` is a small
+self-contained layered-solver run (linear wave, periodic in x and y) that
+compares the top ghost row of `u.y` against the bottom row at each of 10
+iterations. Both print `PASS`/`FAIL` as the last line of stderr.
+The fix is `fix_relax_ghosts.patch` (inter-pass `boundary_level` in
+`relax_nh`/`relax_hydro` + `GAUSS_SEIDEL` gate in `implicit.h`).
 ## How to run (exact commands, runnable from any source root)
-From any Basilisk source root containing this bug folder's `.c` file:
+Remember to `source ~/.bas_dev_git` first (see DESIGN.md); if `qcc` still
+resolves to the non-dev tree, stop.
+
+Any `.c` file in this folder can be compiled and run with the Basilisk
+Makefile:
 ```
-qcc -autolink -O2 -disable-dimensions bug_ghost_refresh_cpu.c -o bgr_tree
-./bgr_tree 2>&1
-qcc -autolink -O2 -disable-dimensions -grid=multigrid bug_ghost_refresh_cpu.c -o bgr_mg
-./bgr_mg 2>&1
+make bug_ghost_refresh_cpu.tst                 # tree backend
+CFLAGS='-DGAUSS_SEIDEL=1' make linear.tst       # add a flag via CFLAGS
 ```
-To verify the patch on the real solver (from the Basilisk root):
+- stderr of the run is in `<name>/log` (e.g. `linear/log`), last line is
+  `PASS`/`FAIL`; a `pass` marker file appears on success.
+- to limit the run by iteration count, use a condition on the event,
+  e.g. `event ghost_check (i++; i <= 10)` (see `linear.c`).
+- direct qcc build also works:
 ```
-patch -p1 < bug_ghost_refresh_cpu/fix_relax_ghosts.patch   # edits src/layered/{nh,implicit}.h
-qcc -autolink -O2 -DGAUSS_SEIDEL=1 -grid=multigrid examples/breaking.c -o breaking_mg
-./breaking_mg 2>&1 | tail   # check max|u.y| (exact solution: 0)
+qcc -autolink -O2 -disable-dimensions bug_ghost_refresh_cpu.c -o bgr_tree -lm
+qcc -autolink -O2 -disable-dimensions -grid=multigrid bug_ghost_refresh_cpu.c -o bgr_mg -lm
+./bgr_tree 2>&1; ./bgr_mg 2>&1
 ```
 ## Where to find output
-All diagnostics go to **stderr**; stdout stays empty. Demo: section "1)
-aliasing check" then "2) three red-black iterations" with a per-cell table
-and a final `max difference after 3 iterations` line. Solver: the
-`max|u.y|` value in the run log.
+All diagnostics go to **stderr**; the last stderr line is `PASS` or `FAIL`.
 ## How to tell if the bug is resolved
-- Bug present (multigrid, no inter-pass refresh): demo `bgr_mg` shows
-  `max difference after 3 iterations` ≈ 0.041 between the refreshed and
-  unrefreshed copies; `breaking_mg` shows max|u.y| ≈ 10⁻⁴.
-- Bug fixed: demo `bgr_tree` shows max difference 0 (refresh is a no-op on
-  shared memory); `breaking_mg` with `-DGAUSS_SEIDEL=1` + patch shows
-  max|u.y| ≈ 10⁻¹⁰ (round-off).
+- Bug present: `bug_ghost_refresh_cpu` on multigrid prints `FAIL` (ghost 1
+  vs wrapped 42); `linear` on multigrid without the fix shows mismatch
+  ~2e-4 (FAIL).
+- Bug fixed: tree prints `PASS` (shared memory); multigrid with
+  `-DGAUSS_SEIDEL=1` + patch shows mismatch ~5e-8 (PASS).
