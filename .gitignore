@@ -1,6 +1,7 @@
 _darcs/
 **.o
 **.a
+**.d
 qcc
 **.deps
 **.tests

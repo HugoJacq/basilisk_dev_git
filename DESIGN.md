@@ -229,6 +229,27 @@ throughout `layered/`:
   is created on success. Example: `CFLAGS='-DGAUSS_SEIDEL=1' make breaking.tst`.
   To limit a run by iteration count, put a condition on the event, e.g.
   `event ghost_check (i++; i <= 10)`.
+- **Bug-folder test machinery:** each `bug_<slug>/` folder carries a small
+  `Makefile` so its tests run with plain `make` from that folder:
+  ```make
+  CFLAGS += -I$(DOCUMENT_ROOT)/sandbox
+  CFLAGS += -O2 -disable-dimensions
+
+  include $(BASILISK)/Makefile.defs
+  ```
+  With the dev tree active (`BASILISK=<repo>/src`, see the note above — never
+  compile with `BASILISK` pointing at the non-dev tree), the targets are:
+  `make <name>.tst` (CPU tree), `make <name>.ctst` (CPU multigrid),
+  `make <name>.gpu.tst` (OpenGL GPU — on Optimus laptops run with
+  `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia`, and build
+  the backend once with `make libgpu.a` in `src/grid/gpu`),
+  `make <name>.cuda.tst` (CUDA GPU, same env vars). Run logs land in
+  `<name>/log` (`clog` for `.ctst`, `<name>.gpu/log` for `.gpu.tst`,
+  `<name>.cuda/log` for `.cuda.tst`); the last line is `PASS`/`FAIL` and a
+  `pass` marker file appears on success. Note: a test that includes
+  `grid/gpu/multigrid.h` verbatim always builds the gpu backend regardless
+  of the target suffix — for a pure-CPU reference, swap the include to
+  `grid/multigrid.h` (or `grid/quadtree.h` + `-DCPU`) in a scratch copy.
 - **Include order matters**: `hydro.h` first (it includes `run.h` and
   `diffusion.h`), then extensions (`implicit.h` is pulled in by `nh.h` /
   `nh-staggered.h`), then physics modules. `nh.h` and `nh-staggered.h` are
