@@ -146,6 +146,8 @@ void architecture (char * arch)
                                     cuDevice));
   sprintf (arch, "--gpu-architecture=sm_%d%d", major, minor);
   // fixme: not sure whether this should be compute_%d%d or sm_%d%d ??
+  sprintf(arch, "--gpu-architecture=compute_89"); // My gpu is too recent
+  // (compute_120) so I force older arch
 }
 
 static char * compile_ptx (const char * fs, const char * arch,
