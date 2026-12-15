@@ -1859,7 +1859,12 @@ static void boundary_gpu (scalar * list, const char * fname, int line)
   for (scalar s in list)
     if (!is_constant(s) && s.block > 0 && s.gpu.stored < 0) {
       gpu_cpu_sync_scalar (s.i, s.block, grid_data(), field_size(), GPU_READ);
-      s.gpu.stored = 1; // the host copy is now the reference copy
+      /**
+      If boundary conditions will be re-applied on the host copy, it
+      becomes the reference copy (it is modified and must be
+      re-exported). Otherwise host and device copies are identical:
+      no transfer is needed at the next use of the field. */
+      s.gpu.stored = scalar_is_dirty (s) ? 1 : 0;
     }
   boundary_internal (list, fname, line);
 }

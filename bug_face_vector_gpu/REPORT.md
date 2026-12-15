@@ -107,10 +107,35 @@ depth for direct `boundary_level` callers).
   3.05e-07 — single-precision round-off; was err 25.3). Confirmed with
   `-DPRINTCOPYGPU`: **zero** `gpu_cpu_sync` transfers in the whole run — the
   only transfers are the direct imports at the explicit `boundary({s,f})`.
+- New `src/test/gpu-periodic.c` (added to `gpu-tests`): periodic ghost cells
+  (all layers) + ghost faces + **corner ghosts** at N=16, self-checking
+  (no .ref, exit-code based): PASS on GPU (8.4e-07), tree and CPU multigrid
+  (exact 0).
+- #7's test (`gpu_periodic_face_bc.gpu.tst`, extracted from branch 7):
+  **PASS on 6b without branch 7's code** — 6b's face wrap supersedes #7.
+- src/test regressions (OpenGL): `gpu`, `gpu-cpu` (with `-cpu`),
+  `gpu-reduce`, `gpu-boundary`, `boundary_face`, `restriction1`, `layers`,
+  `nonlinear`, `advection`, `bump2D-gpu`, `reversed`, `lid`, **`axi`** —
+  ALL PASS. **`axi.gpu` now matches its ref exactly** (branch 6 had 37 vs
+  38 shaders — the dummy-BC shader is back in 6b, so upstream shader
+  counts are preserved).
+- Slow trio (`stommel-ml`, `bleck`, `rising-clsvof`): **identical results to
+  branch 6** — numerics match refs (stommel/bleck bit-exact), mismatches are
+  only: extra `# N shaders` log lines (stommel ×6, bleck ×1, rising ×1) and
+  rising's 10 last-digit round-off diffs (from the defect-1 fix — internal
+  `boundary()` calls no longer silently skip GPU-resident fields; these
+  tests are NOT periodic). Ref-data updates remain a human decision.
+- `boundary_gpu()` refinement: clean imported fields marked `stored = 0`
+  (host/device in sync → no redundant re-export at the next GPU loop);
+  dirty fields marked `stored = 1` (host recomputes ghosts → re-export).
 - Debugging trail: the serial check loop is NOT stencil-instrumented (plain
   CPU loop reading host memory); instrumented CPU loops import via
   `gpu_end_stencil`'s else-branch. Verified the in-shader fills reach the
   device (a variant importing `s` read correct device ghosts).
+- Per-timestep automatic BCs (the hot path, via `boundary_stencil` →
+  `boundary_internal` directly, not the `boundary()` macro) do **not** go
+  through the wrapper → zero transfers. Only explicit `boundary()` calls
+  in user code import (one D2H per call, no H2D for clean fields).
 | src/test `stommel-ml.gpu` | **incomplete**: test is slow (~90 s per block); killed at 300 s. First two blocks matched ref exactly incl. shader counts (52). Rerun with a long window needed. |
 | src/test `bleck.gpu`, `rising-clsvof.gpu` | not finished (killed) — rerun needed. |
 
