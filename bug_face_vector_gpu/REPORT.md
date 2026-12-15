@@ -1,7 +1,7 @@
 # Report: face_vector_gpu (issue #6)
 
 **Status:** fix in progress
-**Last updated:** 2026-12-14 (end of session; resume from "Verification status" below)
+**Last updated:** 2026-12-15
 
 ## Root cause (confirmed by shader dump + debug instrumentation)
 
@@ -138,6 +138,145 @@ depth for direct `boundary_level` callers).
   in user code import (one D2H per call, no H2D for clean fields).
 | src/test `stommel-ml.gpu` | **incomplete**: test is slow (~90 s per block); killed at 300 s. First two blocks matched ref exactly incl. shader counts (52). Rerun with a long window needed. |
 | src/test `bleck.gpu`, `rising-clsvof.gpu` | not finished (killed) — rerun needed. |
+
+## The grid.h fix in detail (branch 6b, 2026-12-15)
+
+### How the GPU backend applies BCs (frame of the fix)
+
+`apply_bc()` (`grid.h` ~847) is not a host function that gets called: the
+Basilisk→GLSL interpreter translates it into shader code and appends it to
+every compute kernel that writes a field in `apply_bc_list` (= `loop->dirty`).
+It runs once per GPU thread (per grid point) at the end of the kernel, on the
+DEVICE copy only. The periodic flags are the key:
+
+```c
+static const int bc_period_x = -1, bc_period_y = -1;  // grid.h:787
+```
+
+On the host they are always `-1` (host-side `apply_bc` is inert); the
+interpreter rewrites them to `N` INSIDE the shader when a direction is
+periodic. The GPU grid index space is flat and oversized, so `i = N+GHOSTS+n`
+is addressable and periodic wrapping is a plain `±N` offset. This is why the
+whole fix could stay in-shader.
+
+### The three defects
+
+1. **Only the first ghost layer filled in periodic directions.** The GPU grid
+   uses `GHOSTS = 2` (restriction/reconstruction), but upstream conditions
+   were `point.i == GHOSTS` / `point.i == N + GHOSTS - 1` — layer 1 only;
+   layer 2 stayed garbage → 2-wide stencils read wrong values.
+2. **Face fields normal to a periodic direction never filled.** For an
+   x-normal face component (`s.face && s.i == s.v.x.i`), the edge face at
+   `i = N+GHOSTS` is the periodic alias of the face at `i = GHOSTS`, and faces
+   beyond are periodic images; nothing upstream wrote them.
+3. **Explicit `boundary({...})` was a silent no-op for device-resident
+   fields.** GPU loops mark written fields `gpu.stored = -1`;
+   `gpu_boundary_level()` only fills ghosts of fields whose host copy is the
+   reference (`stored > 0`) → host ghosts never refreshed, and later
+   host-side access (output, serial loops) read stale values.
+
+### The fix, piece by piece
+
+**(1) Widened layer conditions (grid.h:859–862).**
+
+```c
+int gx = bc_period_x > 0 ? GHOSTS : 1;  // same for gy, gz
+```
+
+every layer test changes from equality to a range, e.g. `point.i == GHOSTS`
+→ `point.i >= GHOSTS && point.i < GHOSTS + gx`. Correct because the wrap
+offset `±N` is uniform across layers: the ghost at `i = N+GHOSTS+n` is the
+image of the interior cell at `i = GHOSTS+n`. Each of the first `GHOSTS`
+interior threads writes exactly one wrapped ghost cell — one-to-one, no
+overlap (same scheme as upstream, `GHOSTS` threads instead of 1):
+
+```
+ghosts      interior                              ghosts
+[..  ..] [G | G+1 | ...              N+G-1] [N+G | N+G+1]
+   left interior threads write s[+N] → far-side ghosts, in layer order
+```
+
+The `? GHOSTS : 1` gate keeps non-periodic code bit-identical to upstream
+(`gx = 1` gives back the original equality).
+
+**(2) Face-normal wrapping (grid.h:911–951).** For each periodic direction,
+threads on the first/last `gx` faces write the direct equality copy
+`s[+bc_period,0,0] = s[]` / `s[-bc_period,0,0] = s[]` (not a boundary
+attribute call — periodicity IS value equality for the face flux). This fills
+the alias edge face (making the two aliases mutually consistent — they are the
+same physical face) and all ghost faces. Supersedes #7.
+
+**(3) `boundary_gpu()` wrapper for explicit calls (grid.h ~1830).**
+
+```c
+static void boundary_gpu (scalar * list, const char * fname, int line)
+{
+  for (scalar s in list)
+    if (!is_constant(s) && s.block > 0 && s.gpu.stored < 0) {
+      gpu_cpu_sync_scalar (s.i, s.block, grid_data(), field_size(), GPU_READ);
+      s.gpu.stored = scalar_is_dirty (s) ? 1 : 0;
+    }
+  boundary_internal (list, fname, line);
+}
+```
+
+Device-resident fields of the explicit list are imported FIRST (one D2H per
+field per explicit call — not per timestep), then the standard host machinery
+fills all ghost layers on all boundaries. `stored = dirty ? 1 : 0`: if the
+host copy will be modified it becomes the reference (re-exported at next
+use); if host and device are already identical, no re-export is queued.
+`gpu_boundary_level_sync()` does the same for the `boundary_level` function
+pointer (defence in depth for direct callers). The AUTOMATIC per-kernel BCs
+do not go through this wrapper (the GPU post-kernel path calls
+`boundary_internal`/`boundary_stencil` directly; the actual in-loop ghost
+filling is in-shader `apply_bc`) → zero transfers per timestep. Verified
+with `-DPRINTCOPYGPU`.
+
+Rule of thumb: inside GPU loops → everything on GPU; explicit
+`boundary({...})` → import, host-side BC fill, re-export only if modified.
+
+### Differences vs the CPU version
+
+| Aspect | CPU (multigrid, `multigrid.h`) | GPU (this fix) |
+|---|---|---|
+| Where ghosts are filled | separate host pass after each loop: `boundary_internal` → `box_boundary_level`, looping `bghost = 1..BGHOSTS`, calling each scalar's `boundary[d]` attribute fn | inside the same compute shader, at kernel end: `apply_bc` per-thread on the device copy |
+| Periodic mechanism | dedicated `Boundary` (`periodic_boundary_level_x`): bulk array copies of whole ghost layers, `sb[i] = sb[i + n.x]`, OMP-parallel | per-thread wrap writes `s[±N,0,0] = s[]` by interior threads; no separate pass |
+| Periodic + attribute fns | never mixed: `box_boundary_level` NULLs `boundary[d]` for face-normal components and filters `periodic_bc` out | same logic reproduced: face-normal gets direct equality copies, the rest goes through `boundary_left/right/...` with `neighborp(±N,...)` |
+| Ghost depth | `BGHOSTS = 1` | `GHOSTS = 2` — why upstream's layer-1-only conditions were correct on CPU and buggy on GPU |
+| Face alias at periodic edge | covered by the bulk layer copy | needs the explicit alias-write block |
+| Data location | fields live on host; `boundary()` just works | fields may be device-resident (`stored < 0`); wrapper imports them before the host machinery — only structural addition with no CPU counterpart |
+
+Conceptually: CPU periodic BCs are a layer-exchange pass over memory; the GPU
+version is each interior thread writing its own periodic image — transfer-free
+and race-free (one writer per ghost cell). The fix keeps that model and
+extends it to all `GHOSTS` layers and face-normal fields; explicit
+`boundary()` calls fall back to the exact CPU machinery after a one-shot
+import.
+
+### Interaction with the relaxation step (issue #1: implicit.h, nh.h)
+
+Issue #1's fix (in `main`: `c4c0479`, `e7a424f`) made `relax_nh`/`relax_hydro`
+red-black (gated `GAUSS_SEIDEL || _GPU`) and added an explicit
+`boundary_level (phil, lev)` between the two colour passes, because the
+second pass reads pre-first-pass ghosts across the periodic seam. On GPU:
+
+- each colour pass is a compute shader; after 6b the in-shader `apply_bc`
+  fills ALL device ghost layers at the end of pass 1 → pass 2 reads correct
+  device ghosts. This is the actual GPU counterpart of issue #1's root cause
+  (upstream `apply_bc` filled only layer 1; #1 noted "GPU is not fixed by
+  this patch").
+- the explicit inter-pass `boundary_level` now routes through
+  `gpu_boundary_level_sync` (before 6b it was a no-op for the fields just
+  written by the pass): import each device-resident field of `phil`, host BC
+  fill, `stored = 1` → re-export before the next pass. So the inter-pass
+  refresh now DOES reach GPU memory, at the cost of one round-trip per field
+  per colour pass.
+- NOTE (optimization candidate, not done): on GPU the inter-pass
+  `boundary_level` is arguably redundant (the in-shader `apply_bc` already
+  refreshed the device ghosts); `gpu_boundary_level_sync` also sets
+  `stored = 1` unconditionally, forcing a re-export even when nothing
+  changed (unlike `boundary_gpu`'s `dirty ? 1 : 0`). Both could be refined if
+  the relaxation round-trips show up in profiling of breaking.c.
 
 ## Open questions / next steps (resume here)
 
