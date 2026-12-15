@@ -1,7 +1,14 @@
 # Report: gpu_vector_component_bc (issue #8)
 
-**Status:** fixed – awaiting approval
-**Last updated:** 2026-12-14
+**Status:** resolved
+**Last updated:** 2026-12-15
+
+> **Resolution note (2026-12-15, human-approved):** fix kept on this branch
+> (`bugfix/8-gpu_vector_component_bc`, rebased onto 6b), separate PR per
+> issue. Verified conflict-free with the 6b fix (see
+> `resolved/bug_face_vector_gpu/REPORT.md`, "Interaction check" section):
+> complementary bugs (#8 = shader-generation/sibling binding, #6 = ghost
+> fill), disjoint hunks, all tests pass on the combination.
 
 ## Root cause
 

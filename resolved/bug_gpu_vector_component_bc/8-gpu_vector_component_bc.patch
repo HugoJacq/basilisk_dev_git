@@ -1,0 +1,59 @@
+diff --git a/src/grid/gpu/grid.h b/src/grid/gpu/grid.h
+index 042a816..8a1704c 100644
+--- a/src/grid/gpu/grid.h
++++ b/src/grid/gpu/grid.h
+@@ -2228,6 +2228,26 @@ static Shader * setup_shader (ForeachData * loop, const RegionParameters * regio
+       s.stencil.io |= s_output;
+   }
+ 
++  /**
++  The boundary conditions for the tangential components of a vector
++  field (on the top/bottom and front/back boundaries) are stored on
++  the sibling component (see e.g. `boundary_top()`). We thus also
++  apply the boundary stencils of the sibling components and mark them
++  as outputs, so that their boundary functions are bound in the
++  shader. */
++
++  for (scalar s in loop->dirty)
++    if (s.v.x.i >= 0) {
++      vector v = s.v;
++      for (scalar c in {v})
++	if (!(c.stencil.io & s_output)) {
++	  for (int b = 0; b < nboundary; b++)
++	    if (c.boundary_stencil[b])
++	      c.boundary_stencil[b] ((Point){0}, (Point){0}, c, NULL);
++	  c.stencil.io |= s_output;
++	}
++    }
++
+   for (scalar s in baseblock)
+     s.gpu.index = 0;
+   int index = 1;
+@@ -2265,6 +2285,27 @@ static Shader * setup_shader (ForeachData * loop, const RegionParameters * regio
+     s.boundary_back   = s.boundary[back];
+ #endif
+   }
++
++  /**
++  We also set the boundary function slots of the sibling components of
++  dirty fields, since the boundary conditions for the tangential
++  components of a vector field are stored on the sibling component
++  (see e.g. `boundary_top()`). */
++
++  for (scalar s in loop->dirty)
++    if (s.v.x.i >= 0) {
++      vector v = s.v;
++      for (scalar c in {v}) {
++	c.boundary_left   = c.boundary[left];
++	c.boundary_right  = c.boundary[right];
++	c.boundary_top    = c.boundary[top];
++	c.boundary_bottom = c.boundary[bottom];
++#if dimension == 3
++	c.boundary_front  = c.boundary[front];
++	c.boundary_back   = c.boundary[back];
++#endif
++      }
++    }
+   
+   /**
+   ## Allocate reduction fields */
