@@ -47,6 +47,70 @@ Three cooperating defects left all periodic ghost values unfilled on GPU:
 | CPU tree `.tst`, CPU multigrid `.ctst` | PASS |
 | src/test: `boundary_face.gpu`, `gpu-boundary.gpu`, `gpu`, `gpu-cpu`, `gpu-reduce` (shader count restored to 22), `restriction1`, `layers`, `nonlinear`, `advection`, `bump2D-gpu`, `reversed`, `lid` | PASS |
 | src/test `axi.gpu` | FAIL on **shader count only** (37 vs 38 in ref; numerics identical — one dummy-BC shader replaced by host work). Ref update pending human decision. |
+
+## Slow regressions (full run, OpenGL, 2026-12-15)
+
+| test | result |
+|---|---|
+| `stommel-ml.gpu` | numerics **identical** to ref; 6 extra `# N shaders` log lines (first: 79). Ref-data mismatch only. |
+| `bleck.gpu` | numerics **identical** to ref; 1 extra `# 94 shaders` log line. Ref-data mismatch only. |
+| `rising-clsvof.gpu` | 10 last-digit diffs (6th significant digit, e.g. `0.914355`→`0.914354`) + 1 extra `# 130 shaders` line. `rising.c` has **no periodic and no explicit boundary()**: the change comes from fix part 1 (`gpu_boundary_level_sync` installed unconditionally as `boundary_level`) — internal `boundary()` calls previously silent no-ops now genuinely refresh outer ghost layers (which kernel bodies fill with garbage). Correctness improvement; single-precision round-off level. |
+
+## Performance concern (user, 2026-12-15)
+
+The periodic host round-trip (fix part 3 + part 2) adds a full-field D2H+H2D per
+written field per GPU loop on periodic domains → "kills the point of using GPU".
+Decision: keep branch 6 as the correctness-first host-sync version; prototype the
+**in-shader complete `apply_bc()`** (all ghost layers + periodic ghost faces, absorbing
+#7's alias-face wrap) on a new branch `bugfix/6b-face_vector_gpu_inshader` off this
+branch. Design notes in scratchpad (issue6b-inshader-design.md). Key insight: the wrap
+offset `bc_period = ±N` is uniform across ghost layers, so filling all G layers only
+requires relaxing the `point.i == GHOSTS` / `point.i == N+GHOSTS-1` equality conditions
+to G-wide ranges, **gated on periodic** (`bc_period_x > 0`) — with `-1` the relaxed
+ranges would clobber interior cells, so the gate is mandatory. Keep fix part 1
+(`gpu_boundary_level_sync`) in 6b: explicit boundary() on GPU-resident fields is
+unrelated to the in-shader path.
+
+## Branch 6b: in-shader version (2026-12-15)
+
+Branch `bugfix/6b-face_vector_gpu_inshader` (off branch 6). Changes vs branch 6:
+
+1. **Reverted branch-6 parts 2 and 3**: `gpu_end_stencil()` marks dirty fields
+   `s_centered|s_face` again (upstream), and `setup_shader()` uses the original
+   dummy `foreach (gpu) s[] = s[]` BC path (upstream). No host round-trips at
+   GPU loop ends.
+2. **`apply_bc()` extended (in-shader)**: in periodic directions (gated on
+   `bc_period_* > 0`, i.e. only where the shader constant is `N`, not `-1`):
+   - centered/tangential ghosts: boundary conditions applied on ALL `GHOSTS`
+     layers (conditions widened from equality to ranges via
+     `gx/gy/gz = periodic ? GHOSTS : 1`);
+   - face fields normal to a periodic direction: the edge (alias) face and all
+     ghost faces wrapped directly (`s[±bc_period,0,0] = s[]`), absorbing #7's fix;
+   - corners: the existing chained helper calls cover the full G×G corner blocks
+     (each thread only reads cells it wrote itself earlier in the same
+     invocation → race-free, like the original layer-1 code).
+   Non-periodic behavior is bit-identical to upstream (widths = 1).
+3. **`boundary()` redefined (GPU backend)**: `boundary_gpu()` first imports the
+   device copy of device-resident fields of the explicit list (host becomes
+   reference, ghosts included — they were filled in-shader), then calls the
+   standard `boundary_internal()`. This fixes the umbrella symptom: explicit
+   `boundary({s,f})` after GPU loops previously left the host ghosts stale
+   (fields "clean" → skipped; the host never sees the in-shader fills).
+   Import only on *explicit* boundary() calls → no per-timestep transfers.
+
+Kept from branch 6: `gpu_boundary_level_sync()` as `boundary_level` (defence in
+depth for direct `boundary_level` callers).
+
+### Verification (branch 6b, OpenGL)
+
+- `bug_face_vector_gpu.gpu.tst`: **PASS** (ghost cells 6.87e-07, ghost faces
+  3.05e-07 — single-precision round-off; was err 25.3). Confirmed with
+  `-DPRINTCOPYGPU`: **zero** `gpu_cpu_sync` transfers in the whole run — the
+  only transfers are the direct imports at the explicit `boundary({s,f})`.
+- Debugging trail: the serial check loop is NOT stencil-instrumented (plain
+  CPU loop reading host memory); instrumented CPU loops import via
+  `gpu_end_stencil`'s else-branch. Verified the in-shader fills reach the
+  device (a variant importing `s` read correct device ghosts).
 | src/test `stommel-ml.gpu` | **incomplete**: test is slow (~90 s per block); killed at 300 s. First two blocks matched ref exactly incl. shader counts (52). Rerun with a long window needed. |
 | src/test `bleck.gpu`, `rising-clsvof.gpu` | not finished (killed) — rerun needed. |
 

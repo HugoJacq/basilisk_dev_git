@@ -847,6 +847,20 @@ static
 void apply_bc (Point point)
 {
   bool data = false;
+  /**
+  fix(face_vector_gpu): fill ALL ghost layers in periodic directions.
+  The periodic wrap offset is uniform (bc_period_* = +/- N, whatever
+  the ghost layer), so it is enough to widen the layer conditions
+  below from the first ghost layer to all GHOSTS layers: the ghost
+  cell at i = N + GHOSTS + n is the periodic image of the interior
+  cell at i = GHOSTS + n. In non-periodic directions
+  (bc_period_* = -1), the widths below stay 1 and the conditions are
+  exactly the original ones. */
+  int gx = bc_period_x > 0 ? GHOSTS : 1;
+  int gy = bc_period_y > 0 ? GHOSTS : 1;
+#if dimension == 3
+  int gz = bc_period_z > 0 ? GHOSTS : 1;
+#endif
   // face BCs
   if (point.i == GHOSTS)
     for (scalar s in apply_bc_list)
@@ -892,89 +906,144 @@ void apply_bc (Point point)
 	    s[] = b.boundary_front (neighborp(0,0,bc_period_z), point, s, &data);
       }
 #endif
+  /**
+  fix(face_vector_gpu): for a face field normal to a periodic
+  direction, wrap the edge face (the face at i = N + GHOSTS is the
+  periodic alias of the face at i = GHOSTS) and all ghost faces
+  in-shader: the face at f is the periodic image of the face at
+  f -/+ N. This also makes the alias edge faces consistent with each
+  other (they are the same physical face). */
+  if (bc_period_x > 0)
+    for (scalar s in apply_bc_list)
+      if (s.face && s.i == s.v.x.i) {
+	if (point.i >= GHOSTS && point.i < GHOSTS + gx)
+	  foreach_blockf(s)
+	    s[bc_period_x,0,0] = s[];
+	if (point.i >= N*Dimensions.x + GHOSTS - gx &&
+	    point.i <= N*Dimensions.x + GHOSTS - 1)
+	  foreach_blockf(s)
+	    s[-bc_period_x,0,0] = s[];
+      }
+  if (bc_period_y > 0)
+    for (scalar s in apply_bc_list)
+      if (s.face && s.i == s.v.y.i) {
+	if (point.j >= GHOSTS && point.j < GHOSTS + gy)
+	  foreach_blockf(s)
+	    s[0,bc_period_y,0] = s[];
+	if (point.j >= N*Dimensions.y + GHOSTS - gy &&
+	    point.j <= N*Dimensions.y + GHOSTS - 1)
+	  foreach_blockf(s)
+	    s[0,-bc_period_y,0] = s[];
+      }
+#if dimension == 3
+  if (bc_period_z > 0)
+    for (scalar s in apply_bc_list)
+      if (s.face && s.i == s.v.z.i) {
+	if (point.k >= GHOSTS && point.k < GHOSTS + gz)
+	  foreach_blockf(s)
+	    s[0,0,bc_period_z] = s[];
+	if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	    point.k <= N*Dimensions.z + GHOSTS - 1)
+	  foreach_blockf(s)
+	    s[0,0,-bc_period_z] = s[];
+      }
+#endif
   // centered BCs
-  if (point.i == GHOSTS) { // left
+  if (point.i >= GHOSTS && point.i < GHOSTS + gx) { // left
     for (scalar s in apply_bc_list)
       if (!s.face || s.i != s.v.x.i)
 	foreach_blockf(s)
 	  s[bc_period_x,0,0] = s.boundary_left (point, neighborp(bc_period_x,0,0), s, &data);
-    if (point.j == GHOSTS) {
+    if (point.j >= GHOSTS && point.j < GHOSTS + gy) {
       boundary_bottom (point, bc_period_x, 0);
 #if dimension == 3
-      if (point.k == GHOSTS)
+      if (point.k >= GHOSTS && point.k < GHOSTS + gz)
 	boundary_back (point, bc_period_x, bc_period_y);
-      if (point.k == N*Dimensions.z + GHOSTS - 1)
+      if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	  point.k <= N*Dimensions.z + GHOSTS - 1)
 	boundary_front (point, bc_period_x, bc_period_y);
 #endif
     }
-    if (point.j == N*Dimensions.y + GHOSTS - 1) {
+    if (point.j >= N*Dimensions.y + GHOSTS - gy &&
+	point.j <= N*Dimensions.y + GHOSTS - 1) {
       boundary_top (point, bc_period_x, 0);
 #if dimension == 3
-      if (point.k == GHOSTS)
+      if (point.k >= GHOSTS && point.k < GHOSTS + gz)
 	boundary_back (point, bc_period_x, -bc_period_y);
-      if (point.k == N*Dimensions.z + GHOSTS - 1)
+      if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	  point.k <= N*Dimensions.z + GHOSTS - 1)
 	boundary_front (point, bc_period_x, -bc_period_y);
 #endif
     }
 #if dimension == 3
-    if (point.k == GHOSTS)
+    if (point.k >= GHOSTS && point.k < GHOSTS + gz)
       boundary_back (point, bc_period_x, 0);
-    if (point.k == N*Dimensions.z + GHOSTS - 1)
+    if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	point.k <= N*Dimensions.z + GHOSTS - 1)
       boundary_front (point, bc_period_x, 0);
 #endif
   }
-  if (point.i == N*Dimensions.x + GHOSTS - 1) { // right
+  if (point.i >= N*Dimensions.x + GHOSTS - gx &&
+      point.i <= N*Dimensions.x + GHOSTS - 1) { // right
     for (scalar s in apply_bc_list)
       if (!s.face || s.i != s.v.x.i)
 	foreach_blockf(s)
 	  s[-bc_period_x,0,0] = s.boundary_right (point, neighborp(-bc_period_x,0,0), s, &data);
-    if (point.j == GHOSTS) {
+    if (point.j >= GHOSTS && point.j < GHOSTS + gy) {
       boundary_bottom (point, -bc_period_x, 0);
 #if dimension == 3
-      if (point.k == GHOSTS)
+      if (point.k >= GHOSTS && point.k < GHOSTS + gz)
 	boundary_back (point, -bc_period_x, bc_period_y);
-      if (point.k == N*Dimensions.z + GHOSTS - 1)
+      if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	  point.k <= N*Dimensions.z + GHOSTS - 1)
 	boundary_front (point, -bc_period_x, bc_period_y);
 #endif
     }
-    if (point.j == N*Dimensions.y + GHOSTS - 1) {
+    if (point.j >= N*Dimensions.y + GHOSTS - gy &&
+	point.j <= N*Dimensions.y + GHOSTS - 1) {
       boundary_top (point, -bc_period_x, 0);
 #if dimension == 3
-      if (point.k == GHOSTS)
+      if (point.k >= GHOSTS && point.k < GHOSTS + gz)
 	boundary_back (point, -bc_period_x, -bc_period_y);
-      if (point.k == N*Dimensions.z + GHOSTS - 1)
+      if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	  point.k <= N*Dimensions.z + GHOSTS - 1)
 	boundary_front (point, -bc_period_x, -bc_period_y);
 #endif
     }
 #if dimension == 3
-    if (point.k == GHOSTS)
+    if (point.k >= GHOSTS && point.k < GHOSTS + gz)
       boundary_back (point, -bc_period_x, 0);
-    if (point.k == N*Dimensions.z + GHOSTS - 1)
+    if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	point.k <= N*Dimensions.z + GHOSTS - 1)
       boundary_front (point, -bc_period_x, 0);
 #endif
   }
-  if (point.j == GHOSTS) {
+  if (point.j >= GHOSTS && point.j < GHOSTS + gy) {
     boundary_bottom (point, 0, 0);
 #if dimension == 3
-    if (point.k == GHOSTS)
+    if (point.k >= GHOSTS && point.k < GHOSTS + gz)
       boundary_back (point, 0, bc_period_y);
-    if (point.k == N*Dimensions.z + GHOSTS - 1)
+    if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	point.k <= N*Dimensions.z + GHOSTS - 1)
       boundary_front (point, 0, bc_period_y);
 #endif
   }
-  if (point.j == N*Dimensions.y + GHOSTS - 1) {
+  if (point.j >= N*Dimensions.y + GHOSTS - gy &&
+      point.j <= N*Dimensions.y + GHOSTS - 1) {
     boundary_top (point, 0, 0);
 #if dimension == 3
-    if (point.k == GHOSTS)
+    if (point.k >= GHOSTS && point.k < GHOSTS + gz)
       boundary_back (point, 0, -bc_period_y);
-    if (point.k == N*Dimensions.z + GHOSTS - 1)
+    if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+	point.k <= N*Dimensions.z + GHOSTS - 1)
       boundary_front (point, 0, -bc_period_y);
 #endif
   }
 #if dimension == 3
-  if (point.k == GHOSTS)
+  if (point.k >= GHOSTS && point.k < GHOSTS + gz)
     boundary_back (point, 0, 0);
-  if (point.k == N*Dimensions.z + GHOSTS - 1)
+  if (point.k >= N*Dimensions.z + GHOSTS - gz &&
+      point.k <= N*Dimensions.z + GHOSTS - 1)
     boundary_front (point, 0, 0);
 #endif
 }
@@ -1768,6 +1837,37 @@ static void gpu_boundary_level_sync (scalar * list, int l)
   gpu_boundary_level (list, l);
 }
 
+/**
+## fix(face_vector_gpu): explicit boundary() and device-resident fields
+
+GPU loops fill the ghost values of the fields they write in-shader
+(see `apply_bc()`), on the device copy only: the host copy stays
+stale, in particular its ghost values. If a field is marked "BCs
+applied" (`stencil.bc`), an explicit `boundary ({...})` then skips it,
+and the stale host ghosts are never refreshed: any later host-side
+access (e.g. a serial loop, output routines) reads wrong values.
+
+We thus redefine `boundary()` so that it first imports the device
+copy of the device-resident fields of its list (which makes the host
+copy the reference copy, ghosts included), before applying the
+standard (host-side) boundary machinery. The import only happens for
+explicit `boundary()` calls, so the automatic per-kernel boundary
+conditions of GPU loops remain transfer-free. */
+
+static void boundary_gpu (scalar * list, const char * fname, int line)
+{
+  for (scalar s in list)
+    if (!is_constant(s) && s.block > 0 && s.gpu.stored < 0) {
+      gpu_cpu_sync_scalar (s.i, s.block, grid_data(), field_size(), GPU_READ);
+      s.gpu.stored = 1; // the host copy is now the reference copy
+    }
+  boundary_internal (list, fname, line);
+}
+
+#undef boundary
+#define boundary(...)			\
+  boundary_gpu ((scalar *)__VA_ARGS__, __FILE__, LINENO)
+
 void gpu_init_grid (int n)
 {
   if (grid && n == N)
@@ -2359,57 +2459,26 @@ static Shader * setup_shader (ForeachData * loop, const RegionParameters * regio
 	fprintf (stderr, " %s", s.name);
     fputc ('\n', stderr);
 #endif
-    /**
-    fix(face_vector_gpu): the in-shader apply_bc() only fills the
-    first ghost layer of periodic boundaries (and not the ghost faces
-    normal to the periodic directions). On periodic domains we thus
-    apply the (complete) host-side boundary machinery instead (which
-    synchronizes the host copy and fills all ghost layers/faces), and
-    upload the result to the GPU. */
-
-    bool periodic = Period.x || Period.y
-#if dimension == 3
-      || Period.z
-#endif
-      ;
-    if (periodic) {
-      scalar * list = NULL;
+    int nvar = datasize/sizeof(real);
+    _Attributes backup[nvar];
+    memcpy (backup, _attribute, nvar*sizeof(_Attributes));
+    foreach (gpu) {
       for (scalar s in listc)
-	list = list_prepend (list, s);
+	s[] = s[]; // does nothing but ensures that BCs are applied at the end of the loop
       foreach_dimension()
 	for (scalar s in listf_x)
-	  list = list_prepend (list, s);
-      gpu_boundary_level_sync (list, -1);
-      gpu_cpu_sync (baseblock, GPU_WRITE, loop->fname, loop->line);
-      free (list);
-      for (scalar s in listc)
-	s.stencil.bc |= s_centered;
-      foreach_dimension()
-	for (scalar s in listf_x)
-	  s.stencil.bc |= s_face;
+	  s[] = s[];
     }
-    else {
-      int nvar = datasize/sizeof(real);
-      _Attributes backup[nvar];
-      memcpy (backup, _attribute, nvar*sizeof(_Attributes));
-      foreach (gpu) {
-	for (scalar s in listc)
-	  s[] = s[]; // does nothing but ensures that BCs are applied at the end of the loop
-	foreach_dimension()
-	  for (scalar s in listf_x)
-	    s[] = s[];
-      }
-      memcpy (_attribute, backup, nvar*sizeof(_Attributes));
-      for (scalar s in listc) {
-	s.stencil.bc |= s_centered;
+    memcpy (_attribute, backup, nvar*sizeof(_Attributes));
+    for (scalar s in listc) {
+      s.stencil.bc |= s_centered;
+      s.gpu.stored = -1;
+    }
+    foreach_dimension()
+      for (scalar s in listf_x) {
+	s.stencil.bc |= s_face;
 	s.gpu.stored = -1;
       }
-      foreach_dimension()
-	for (scalar s in listf_x) {
-	  s.stencil.bc |= s_face;
-	  s.gpu.stored = -1;
-	}
-    }
     free (listc);
     foreach_dimension()
       free (listf_x);
@@ -2513,22 +2582,8 @@ bool gpu_end_stencil (ForeachData * loop,
     free (loop->listc), loop->listc = NULL;
     foreach_dimension()
       free (loop->listf.x), loop->listf.x = NULL;
-    /**
-    fix(face_vector_gpu): the in-shader apply_bc() only fills the
-    first ghost layer of periodic boundaries (and not the ghost faces
-    normal to the periodic directions). Marking the fields as "BCs
-    applied" here would then make any later boundary() a silent
-    no-op, leaving the other ghost layers/faces unfilled. We thus
-    keep periodic fields dirty, so that the (complete) host-side
-    boundary machinery re-applies their boundary conditions (see
-    gpu_boundary_level_sync()). */
-    bool periodic_bc_domain = Period.x || Period.y
-#if dimension == 3
-      || Period.z
-#endif
-      ;
     for (scalar s in loop->dirty)
-      s.stencil.bc = periodic_bc_domain ? 0 : s_centered|s_face;
+      s.stencil.bc = s_centered|s_face;
     free (loop->dirty), loop->dirty = NULL;
   }
   else {
