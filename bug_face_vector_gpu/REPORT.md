@@ -278,6 +278,29 @@ second pass reads pre-first-pass ghosts across the periodic seam. On GPU:
   changed (unlike `boundary_gpu`'s `dirty ? 1 : 0`). Both could be refined if
   the relaxation round-trips show up in profiling of breaking.c.
 
+## Interaction check: 6b vs branches 6, 7 and 8 (2026-12-15)
+
+- **Branch 6 problem resolved by 6b**: `bug_face_vector_gpu.gpu.tst` on 6b
+  (re-run this session): PASS (ghost faces 6.87e-07, exit 0, last stderr PASS).
+- **Branch 7 problem resolved by 6b**: `gpu_periodic_face_bc.gpu.tst`
+  (extracted from branch 7) on 6b WITHOUT branch 7's code: PASS
+  (`left = 1, right = 1, diff = 0`, exit 0). Branch 7's fix is superseded.
+- **6b does NOT fix #8** (independent bug): #8's test on plain 6b fails
+  (`top_ghost = -1 (expected 1)`, unbound sibling BC) — as expected, #8 is a
+  shader-generation issue, #6 a ghost-fill issue.
+- **No conflict 6b ↔ 8**: `git merge-tree` (git 2.53) reports a clean merge.
+  Verified on a local throwaway branch `tmp/6b-plus-8` (6b + cherry-pick of
+  13c022d; only cherry-pick artifact was a modify/delete on #8's REPORT.md,
+  not a code conflict):
+  - #8's test: PASS (`top_ghost = 1`).
+  - 6b regressions on the combination: umbrella PASS, `gpu-periodic` PASS
+    (8.4e-07), `boundary_face` PASS, `gpu-boundary` PASS, `gpu-cpu` PASS
+    (with `-cpu`), `axi` PASS — exact match with `axi.gpu.ref` including
+    shader counts (32/38/45/50), i.e. #8's sibling binding does not perturb
+    6b's shaders or numerics.
+  - Conclusion: complementary fixes, safe to combine (e.g. merge 8 into 6b
+    when the human decides). `tmp/6b-plus-8` kept locally for inspection.
+
 ## Open questions / next steps (resume here)
 
 1. Rerun `stommel-ml.gpu.tst`, `bleck.gpu.tst`, `rising-clsvof.gpu.tst`
