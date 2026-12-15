@@ -1,7 +1,14 @@
 # Report: face_vector_gpu (issue #6)
 
-**Status:** fix in progress
+**Status:** resolved
 **Last updated:** 2026-12-15
+
+> **Resolution note (2026-12-15, human-approved):** the fix is branch
+> `bugfix/6b-face_vector_gpu_inshader` (in-shader `apply_bc` + explicit
+> `boundary()` import wrapper). Branch `bugfix/6-face_vector_gpu` (host-sync
+> approach) is **stopped** — it is an ancestor of 6b, nothing is lost. This
+> fix also supersedes issue #7's branch (see
+> `resolved/bug_gpu_periodic_face_bc/REPORT.md`), which is likewise stopped.
 
 ## Root cause (confirmed by shader dump + debug instrumentation)
 
