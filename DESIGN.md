@@ -222,31 +222,53 @@ throughout `layered/`:
 
 ## 5. Practical notes for working with the code
 
-- **Running tests/examples:** any `.c` file can be compiled and run with the
-  Basilisk Makefile: `make <name>.tst` (add flags via
-  `CFLAGS='-DGAUSS_SEIDEL=1' make <name>.tst`). The stderr of the run is in
-  `<name>/log` (last line typically `PASS`/`FAIL`) and a `pass` marker file
-  is created on success. Example: `CFLAGS='-DGAUSS_SEIDEL=1' make breaking.tst`.
-  To limit a run by iteration count, put a condition on the event, e.g.
-  `event ghost_check (i++; i <= 10)`.
+- **Running tests/examples — the makefile recipes.** Any `.c` file can be
+  compiled and run with the Basilisk Makefile. The suffix of the target picks
+  the backend (`$(BASILISK)/Makefile.defs` pattern rules):
+
+  | Target | Backend | Log file |
+  |---|---|---|
+  | `make <t>.tst` | default CPU grid of the test (tree unless overridden) | `<t>/log` |
+  | `make <t>.ctst` | CPU multigrid (`-grid=multigrid`) | `<t>/clog` |
+  | `make <t>.gpu.tst` | GPU via OpenGL (`-grid=gpu/multigrid`) | `<t>.gpu/log` |
+  | `make <t>.cuda.tst` | GPU via CUDA (`-grid=cuda/multigrid`) | `<t>.cuda/log` |
+  | `make <t>.gpu3D.tst` | GPU OpenGL 3D (`-grid=gpu/multigrid3D`) | `<t>.gpu3D/log` |
+  | `make <t>.cuda3D.tst` | GPU CUDA 3D (`-grid=cuda/multigrid3D`) | `<t>.cuda3D/log` |
+
+  Example: `CFLAGS='-DGAUSS_SEIDEL=1' make breaking.tst`.
+  A run passes only if: exit code 0, the run finishes without error, AND the
+  last line of the log is `PASS`; a `pass` marker file is then created
+  (`<t>/pass`, `<t>.gpu/pass`, …) — `runtest` compares the log against
+  `<t>.ref`, or `<t>.gpu.ref` / `<t>.cuda.ref` if present (per-backend refs
+  take precedence).
+
+  **GPU specifics** (see also the note below — never compile with `BASILISK`
+  pointing at the non-dev tree):
+  - On Optimus laptops, prefix the make invocation with
+    `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia`, and build
+    the backend once with `make libgpu.a` in `src/grid/gpu`.
+  - Bulk targets in `src/test`: `make gpu-tests`, `make cuda-tests`,
+    `make gpu3D-tests`, … — they add `-DPRINTNSHADERS` themselves.
+  - Extra flags for a single test go in `CFLAGS` BEFORE the make invocation,
+    e.g. `CFLAGS='-DPRINTNSHADERS' make axi.gpu.tst`. Note: a command-line
+    `CFLAGS` **replaces** the pattern-rule flags, so you must re-add the grid
+    yourself, e.g. `CFLAGS='-grid=gpu/multigrid -DPRINTNSHADERS' make
+    axi.gpu.tst`; `gpu-cpu` additionally needs `-cpu`.
+  - **Stale `.tst` markers** (e.g. after editing a header every test depends
+    on): run `make -k clean` — never `make -B`, and never delete markers by
+    hand. To force-rebuild a single test, `touch <t>.c`.
 - **Bug-folder test machinery:** each `bug_<slug>/` folder carries a small
-  `Makefile` so its tests run with plain `make` from that folder:
+  `Makefile` so its tests run with plain `make` from that folder (usually
+  with `BASILISK=<repo>/src` passed on the command line):
   ```make
   CFLAGS += -I$(DOCUMENT_ROOT)/sandbox
   CFLAGS += -O2 -disable-dimensions
 
   include $(BASILISK)/Makefile.defs
   ```
-  With the dev tree active (`BASILISK=<repo>/src`, see the note above — never
-  compile with `BASILISK` pointing at the non-dev tree), the targets are:
-  `make <name>.tst` (CPU tree), `make <name>.ctst` (CPU multigrid),
-  `make <name>.gpu.tst` (OpenGL GPU — on Optimus laptops run with
-  `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia`, and build
-  the backend once with `make libgpu.a` in `src/grid/gpu`),
-  `make <name>.cuda.tst` (CUDA GPU, same env vars). Run logs land in
-  `<name>/log` (`clog` for `.ctst`, `<name>.gpu/log` for `.gpu.tst`,
-  `<name>.cuda/log` for `.cuda.tst`); the last line is `PASS`/`FAIL` and a
-  `pass` marker file appears on success. Note: a test that includes
+  All the backend recipes of the table above work from there too
+  (`make <name>.tst`, `.ctst`, `.gpu.tst`, `.cuda.tst`, …) with the same
+  env vars and pass criteria. Note: a test that includes
   `grid/gpu/multigrid.h` verbatim always builds the gpu backend regardless
   of the target suffix — for a pure-CPU reference, swap the include to
   `grid/multigrid.h` (or `grid/quadtree.h` + `-DCPU`) in a scratch copy.
